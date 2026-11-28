@@ -2216,8 +2216,16 @@ The module is now public as `@confect/alchemy/Redaction`, also reachable as
 `redaction`. `Convex.providers()` uses the `Credentials` set in its context and
 builds its own only when none is there, so a value the caller adds after the
 layer is built is redacted in fork errors and CLI output, and the caller's set
-redacts the login the providers resolved. Without a caller's set nothing
-changes.
+redacts the login the providers resolved. Given a set, the providers are built
+apart from any other graph in the same memo map, so each run's login and keys
+join only its own set. Without one, graphs built in one memo map still share
+their providers and one set.
+
+Three redaction gaps close for every caller. `redact` masks the whole of
+overlapping matches, so a secret that starts with another leaves no suffix
+visible. A secret with an unpaired surrogate is masked as written and no longer
+makes every later `redact` call throw. The local providers add the admin key to
+the set when they read it, so a failed `prepare` that prints it shows it masked.
 
 Changeset: `alchemy-public-redaction.md`.
 Upstream: not planned; the Alchemy providers are fork-only.
