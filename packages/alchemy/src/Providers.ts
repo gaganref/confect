@@ -31,7 +31,7 @@ export class Providers extends Provider.ProviderCollection<Providers>()(
  * providers always use the local backend's admin key.
  *
  * Every boundary redacts against one `Redaction.Credentials` set. Pass a set
- * from `Redaction.make` as `credentials` to share it with the rest of a run: a
+ * from `Redaction.make` as `credentials` to share it with the rest of a run. A
  * secret the caller adds to it is redacted too, and the set redacts what the
  * providers handled. Without one, the layer makes its own.
  *
