@@ -96,7 +96,12 @@ export const redact = (text: string, secrets: ReadonlyArray<string>) => {
     Arr.flatMap(
       [
         "(?:prod|dev|preview|project|custom|team):[^\\s|]+\\|[^\\s\\\\\"'&)]+",
-        ...Arr.map(credentials, percentEncoded),
+        // A value with an unpaired surrogate has no percent-encoded form;
+        // `encodeURIComponent` throws on it.
+        ...Arr.map(
+          Arr.filter(credentials, (value) => value.isWellFormed()),
+          percentEncoded,
+        ),
         ...Arr.map(
           Arr.flatMap(credentials, (value) => [value, ...encodings(value)]),
           escape,
