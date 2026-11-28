@@ -10,6 +10,7 @@ import {
 import * as Result from "effect/Result";
 import type * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
+import * as SchemaGetter from "effect/SchemaGetter";
 import * as KernelRefusal from "./KernelRefusal.js";
 import type { FunctionPath } from "./KernelValues.js";
 import * as Arr from "effect/Array";
@@ -97,73 +98,182 @@ const decodedChildren = (ast: Shape): ReadonlyArray<Shape> => {
 };
 
 /**
- * Whether walking `wire`, the wire node of `shape`, reaches every secret
- * `shape` holds. No link before the wire holds one, and each secret on the
- * decoded side is the wire's own decoded node at the same place: a struct's
- * field `toType` made from the wire's field of that name, as `Schema.decode`
- * leaves it, or a declaration's type parameter that is the wire, its decoded
- * node or one of their members, as a `Schema.Class` or an `Option` leaves it. A
- * transformation that keeps types then moves a secret only between secret
- * places. Anything else, such as a secret a transformation makes from a plain
- * wire field, is reached through no wire position.
+ * Whether `t` is one of Effect's `Option` transformations that wrap the whole
+ * wire value and unwrap it unchanged: `optionFromNullOr` and
+ * `optionFromUndefinedOr`. Each wraps Effect's own `Option` functions, which
+ * identify it.
  */
-const placedByWire = (shape: Shape, wire: Shape): boolean => {
-  const links = shape.encoding ?? [];
-  if (Arr.some(links.slice(0, -1), (link) => hasSecret(link.to))) return false;
-  const typed = SchemaAST.toType(wire);
-  switch (shape._tag) {
-    case "Objects": {
-      const named = new Map<PropertyKey, Shape>(
-        typed._tag === "Objects"
-          ? Arr.map(typed.propertySignatures, (p) => [p.name, p.type] as const)
-          : [],
-      );
-      return (
-        Arr.every(
-          shape.propertySignatures,
-          (p) => !hasSecret(p.type) || named.get(p.name) === p.type,
-        ) &&
-        Arr.every(
-          shape.indexSignatures,
-          (i) => !hasSecret(i.parameter) && !hasSecret(i.type),
-        )
-      );
-    }
-    case "Declaration": {
-      const placed = new Set([
-        wire,
-        typed,
-        ...membersOf(wire),
-        ...membersOf(typed),
-      ]);
-      return Arr.every(
-        shape.typeParameters,
-        (t) => !hasSecret(t) || placed.has(t),
-      );
-    }
-    default:
-      return Arr.every(decodedChildren(shape), (child) => !hasSecret(child));
+const wrapsWholeValue = (t: SchemaAST.Link["transformation"]): boolean => {
+  const decode = (t.decode as { readonly transform?: unknown }).transform;
+  const encode = (t.encode as { readonly transform?: unknown }).transform;
+  return (
+    (decode === Option.fromNullOr && encode === Option.getOrNull) ||
+    (decode === Option.fromUndefinedOr && encode === Option.getOrUndefined)
+  );
+};
+
+const isPassthrough = (t: SchemaAST.Link["transformation"]): boolean =>
+  t.decode === SchemaGetter.passthrough() &&
+  t.encode === SchemaGetter.passthrough();
+
+/**
+ * Whether each node beneath `decoded` whose type holds a secret is `toType` of
+ * the node at the same place beneath `wire`: the same field, index signature,
+ * element or type parameter.
+ */
+const sameSecretPlaces = (decoded: Shape, wire: Shape): boolean => {
+  const placed = (d: Shape, w: Shape | undefined) =>
+    !hasSecret(SchemaAST.toType(d)) ||
+    (w !== undefined && (d === w || d === SchemaAST.toType(w)));
+  if (decoded._tag === "Objects" && wire._tag === "Objects") {
+    const named = new Map<PropertyKey, Shape>(
+      Arr.map(wire.propertySignatures, (p) => [p.name, p.type] as const),
+    );
+    return (
+      Arr.every(decoded.propertySignatures, (p) =>
+        placed(p.type, named.get(p.name)),
+      ) &&
+      Arr.every(
+        decoded.indexSignatures,
+        (i, n) =>
+          placed(i.parameter, wire.indexSignatures[n]?.parameter) &&
+          placed(i.type, wire.indexSignatures[n]?.type),
+      )
+    );
   }
+  if (decoded._tag === "Arrays" && wire._tag === "Arrays")
+    return (
+      Arr.every(decoded.elements, (e, n) => placed(e, wire.elements[n])) &&
+      Arr.every(decoded.rest, (e, n) => placed(e, wire.rest[n]))
+    );
+  return false;
 };
 
 /**
- * The wire node to walk a value of `shape` by, or `undefined` when `shape` has
- * no encoding. With an encoding whose wire holds no secret, or whose secrets
- * the wire does not place, a transformation stands between the stored value and
- * a secret, so the value is secret whole: `"whole"`.
+ * Whether the one link of `shape` keeps every secret where the wire holds it,
+ * by a transformation the kit can name: a passthrough on both getters with each
+ * decoded secret `toType` of the wire's at the same place, as `Schema.decode`
+ * and `Schema.encode` of a passthrough leave it; or an `Option` that wraps the
+ * whole wire value, whose type parameter is `toType` of the wire's one member
+ * that is neither `null` nor `undefined`. `Schema.Class` is not named: its
+ * decode getter is a closure, and a user's declaration can set the same
+ * passthrough and annotations.
  */
-const wireWalk = (shape: Shape): Shape | "whole" | undefined => {
-  const wire = wireOf(shape);
-  if (wire === undefined) return undefined;
-  return hasSecret(wire) && placedByWire(shape, wire) ? wire : "whole";
+const keepsSecretPlaces = (shape: Shape, link: SchemaAST.Link): boolean => {
+  const wire = link.to;
+  if (isPassthrough(link.transformation)) return sameSecretPlaces(shape, wire);
+  if (!wrapsWholeValue(link.transformation)) return false;
+  if (shape._tag !== "Declaration" || shape.typeParameters.length !== 1)
+    return false;
+  const values = Arr.filter(
+    membersOf(wire),
+    (m) => m._tag !== "Null" && m._tag !== "Undefined",
+  );
+  return (
+    values.length === 1 &&
+    shape.typeParameters[0] === SchemaAST.toType(values[0]!)
+  );
 };
 
 /**
- * Whether a key of `shape`'s records holds a secret. A walk keeps keys as they
- * are, so a value with such a key is secret whole.
+ * How a stored value of `shape`, which has an encoding and holds a secret, is
+ * read. Effect parses a stored value with the wire node, the last link's
+ * schema, first. `"decoded"`: the secrets sit only in the decoded body's types,
+ * so the value is walked by `shape`'s own structure. `wire`: they sit only in
+ * the wire node, and a decoded body whose types hold no secret cannot make one
+ * from a plain wire field, so the value is walked by the wire node. `"whole"`:
+ * anything else, such as secrets on both sides, a secret in an earlier link or
+ * only in the decoded body's own encodings, so a transformation stands between
+ * the stored value and a secret, and the value is secret whole, unless the one
+ * link keeps every secret where the wire holds it.
  */
-const secretKeys = (shape: SchemaAST.Objects): boolean =>
-  Arr.some(shape.indexSignatures, (i) => hasSecret(i.parameter));
+const reading = (shape: Shape): "decoded" | "whole" | Shape | undefined => {
+  const links = shape.encoding;
+  if (links === undefined) return undefined;
+  const link = links[links.length - 1]!;
+  const earlier = Arr.some(links.slice(0, -1), (l) => hasSecret(l.to));
+  const wire = hasSecret(link.to);
+  const decoded = Arr.some(decodedChildren(shape), (child) =>
+    hasSecret(SchemaAST.toType(child)),
+  );
+  if (!earlier && !wire && decoded) return "decoded";
+  if (!earlier && wire && !decoded) return link.to;
+  if (links.length === 1 && wire && keepsSecretPlaces(shape, link))
+    return link.to;
+  return "whole";
+};
+
+/**
+ * The field names `shape` declares anywhere beneath it, and whether any of its
+ * records' keys hold a secret, by a walk that visits each node once and fails
+ * closed past the suspensions `SecretSchema.hasSecret` allows.
+ */
+const keysOf = (() => {
+  const found = new WeakMap<
+    Shape,
+    { readonly named: ReadonlySet<string>; readonly secret: boolean }
+  >();
+  return (shape: Shape) => {
+    const known = found.get(shape);
+    if (known !== undefined) return known;
+    const named = new Set<string>();
+    const visited = new Set<Shape>();
+    const pending: Array<Shape> = [shape];
+    let secret = false;
+    let suspensions = 0;
+    for (let ast = pending.pop(); ast !== undefined; ast = pending.pop()) {
+      if (visited.has(ast)) continue;
+      visited.add(ast);
+      if (ast._tag === "Suspend" && (suspensions += 1) > 1_000) {
+        secret = true;
+        break;
+      }
+      if (ast._tag === "Objects") {
+        for (const p of ast.propertySignatures) named.add(String(p.name));
+        if (Arr.some(ast.indexSignatures, (i) => hasSecret(i.parameter)))
+          secret = true;
+      }
+      pending.push(
+        ...Arr.map(ast.encoding ?? [], (l) => l.to),
+        ...decodedChildren(ast),
+      );
+    }
+    const keys = { named, secret };
+    found.set(shape, keys);
+    return keys;
+  };
+})();
+
+/**
+ * Every object key in `json` that is no declared field and no system field.
+ */
+const recordKeys = (
+  json: JSONValue,
+  named: ReadonlySet<string>,
+): Array<string> => {
+  if (Arr.isArray(json)) return Arr.flatMap(json, (j) => recordKeys(j, named));
+  if (!isRecord(json)) return [];
+  return Arr.flatMap(Rec.toEntries(json), ([key, item]) => [
+    ...(named.has(key) || systemFields.has(key) ? [] : [key]),
+    ...recordKeys(item, named),
+  ]);
+};
+
+/**
+ * `json` as a secret whole. A key is not a leaf the text backstop reads, so
+ * when `shape` holds a record whose keys are secret, each key that is no
+ * declared or system field is kept on its own first.
+ */
+const whole = (
+  shape: Shape,
+  json: JSONValue,
+  onSecret: (value: JSONValue) => JSONValue,
+): JSONValue => {
+  const keys = keysOf(shape);
+  if (keys.secret)
+    for (const key of recordKeys(json, keys.named)) onSecret(key);
+  return onSecret(json);
+};
 
 const isObject = (json: JSONValue): json is { [key: string]: JSONValue } =>
   typeof json === "object" && json !== null && !Arr.isArray(json);
@@ -251,23 +361,16 @@ const walk = (
   unconsumed: Set<SchemaAST.AST> = new Set(),
 ): JSONValue => {
   if (isMarker(json)) return json;
-  if (isSecretNode(shape)) return onSecret(json);
+  if (isSecretNode(shape)) return whole(shape, json, onSecret);
   if (!hasSecret(shape)) return json;
-  const wire = wireWalk(shape);
-  if (wire === "whole") return onSecret(json);
-  if (wire !== undefined) return walk(wire, json, onSecret, unconsumed);
+  const read = reading(shape);
+  if (read === "whole") return whole(shape, json, onSecret);
+  if (read !== undefined && read !== "decoded")
+    return walk(read, json, onSecret, unconsumed);
   switch (shape._tag) {
     case "Objects": {
-      if (!isRecord(json)) return onSecret(json);
-      if (secretKeys(shape)) {
-        // A key is not a leaf the text backstop reads, so each record key is
-        // kept on its own before the value is secret whole.
-        const named = new Set(
-          Arr.map(shape.propertySignatures, (p) => String(p.name)),
-        );
-        for (const key of Rec.keys(json)) if (!named.has(key)) onSecret(key);
-        return onSecret(json);
-      }
+      if (!isRecord(json) || keysOf(shape).secret)
+        return whole(shape, json, onSecret);
       const named = new Map(
         Arr.map(shape.propertySignatures, (p) => [String(p.name), p.type]),
       );
@@ -286,7 +389,7 @@ const walk = (
       );
     }
     case "Arrays": {
-      if (!Arr.isArray(json)) return onSecret(json);
+      if (!Arr.isArray(json)) return whole(shape, json, onSecret);
       const [rest, ...post] = shape.rest;
       return Arr.map(json, (item, i) => {
         if (i < shape.elements.length)
@@ -299,7 +402,7 @@ const walk = (
     }
     case "Union": {
       const members = Arr.filter(shape.types, (t) => fits(t, json));
-      if (members.length === 0) return onSecret(json);
+      if (members.length === 0) return whole(shape, json, onSecret);
       return Arr.reduce(members, json, (value, member) =>
         walk(member, value, onSecret, unconsumed),
       );
@@ -316,7 +419,7 @@ const walk = (
         walk(parameter, value, onSecret, unconsumed),
       );
     default:
-      return onSecret(json);
+      return whole(shape, json, onSecret);
   }
 };
 
@@ -368,13 +471,15 @@ export const sensitiveAt = (
     if (isSecretNode(ast)) return true;
     if (!hasSecret(ast)) return false;
     if (path.length === 0) return true;
-    const wire = wireWalk(ast);
-    if (wire === "whole") return true;
-    if (wire !== undefined) return at(wire, path, ancestry);
+    const read = reading(ast);
+    if (read === "whole") return true;
+    if (read !== undefined && read !== "decoded")
+      return at(read, path, ancestry);
     const [head, ...rest] = path as [string, ...Array<string>];
     switch (ast._tag) {
       case "Objects": {
-        if (secretKeys(ast)) return true;
+        if (Arr.some(ast.indexSignatures, (i) => hasSecret(i.parameter)))
+          return true;
         const property = Option.getOrUndefined(
           Arr.findFirst(ast.propertySignatures, (p) => String(p.name) === head),
         );
@@ -549,11 +654,12 @@ export const tablesOf = (
   );
 
 /**
- * The text a secret leaf can show in free text: a string itself, an int64 as
- * its decimal digits.
+ * The text a secret leaf can show in free text: a string itself, a number or an
+ * int64 as its decimal digits.
  */
 const leafTexts = (json: JSONValue): Array<string> => {
   if (typeof json === "string") return [json];
+  if (typeof json === "number") return [String(json)];
   if (Arr.isArray(json)) return Arr.flatMap(json, leafTexts);
   if (isObject(json)) {
     if ("$integer" in json) {

@@ -1238,6 +1238,86 @@ const ReleasedStruct = Schema.Struct({ token: Secret }).pipe(
     }),
   ),
 );
+// A plain wire field the middle link turns into a `Schema.Redacted`, which the
+// decoded side releases again.
+const wrapToken = SchemaTransformation.transform({
+  decode: ({ token }: { readonly token: string }) => ({
+    token: Redacted.make(token),
+  }),
+  encode: ({ token }: { readonly token: Redacted.Redacted<string> }) => ({
+    token: Redacted.value(token),
+  }),
+});
+const unwrapToken = SchemaTransformation.transform({
+  decode: ({ token }: { readonly token: Redacted.Redacted<string> }) => ({
+    token: Redacted.value(token),
+  }),
+  encode: ({ token }: { readonly token: string }) => ({
+    token: Redacted.make(token),
+  }),
+});
+const throughMiddle = (
+  middle: Schema.Codec<any, any>,
+): Schema.Codec<any, any> =>
+  Schema.Struct({ token: Schema.String }).pipe(
+    Schema.decodeTo(
+      middle.pipe(
+        Schema.decodeTo(
+          Schema.Struct({ token: Schema.String }),
+          unwrapToken as never,
+        ),
+      ),
+      wrapToken as never,
+    ),
+  );
+const MutualA: Schema.Codec<any, any> = Schema.Struct({
+  next: Schema.optionalKey(
+    Schema.suspend((): Schema.Codec<any, any> => MutualB),
+  ),
+});
+const MutualB: Schema.Codec<any, any> = Schema.Struct({
+  token: Schema.Redacted(Schema.String),
+  next: Schema.optionalKey(
+    Schema.suspend((): Schema.Codec<any, any> => MutualA),
+  ),
+});
+const nextToken =
+  (map: (token: any) => any) =>
+  ({ next }: { readonly next: { readonly token: unknown } }) => ({
+    next: { token: map(next.token) },
+  });
+const MiddleMutual: Schema.Codec<any, any> = Schema.Struct({
+  next: Schema.Struct({ token: Schema.String }),
+}).pipe(
+  Schema.decodeTo(
+    MutualA.pipe(
+      Schema.toType,
+      Schema.decodeTo(
+        Schema.Struct({ next: Schema.Struct({ token: Schema.String }) }),
+        SchemaTransformation.transform({
+          decode: nextToken((token) => Redacted.value(token)),
+          encode: nextToken((token) => Redacted.make(token)),
+        }) as never,
+      ),
+    ),
+    SchemaTransformation.transform({
+      decode: nextToken((token) => Redacted.make(token)),
+      encode: nextToken((token) => Redacted.value(token)),
+    }) as never,
+  ),
+);
+const SecretMember = Schema.Struct({
+  kind: Schema.Literal("a"),
+  token: Secret,
+});
+const SecretPair = Schema.Struct({ plain: Schema.String, secret: Secret });
+class HeldSecret extends Schema.Class<
+  HeldSecret,
+  { readonly brand: unique symbol }
+>("HeldSecret")({
+  token: Secret,
+  label: Schema.String,
+}) {}
 class HeldToken extends Schema.Class<
   HeldToken,
   { readonly brand: unique symbol }
@@ -1267,6 +1347,23 @@ const encodedCases: ReadonlyArray<{
     form: "a field decoded from a secret",
     field: Schema.Struct({ token: Released, label: Schema.String }),
     value: (c) => ({ token: c, label: "a plain label" }),
+  },
+  {
+    form: "a Schema.Redacted in a middle link",
+    field: throughMiddle(
+      Schema.Struct({ token: Schema.Redacted(Schema.String) }),
+    ),
+    value: (c) => ({ token: c }),
+  },
+  {
+    form: "toType of a struct with a secret in a middle link",
+    field: throughMiddle(Schema.Struct({ token: Secret }).pipe(Schema.toType)),
+    value: (c) => ({ token: c }),
+  },
+  {
+    form: "toType of a mutual recursion in a middle link",
+    field: MiddleMutual,
+    value: (c) => ({ next: { token: c } }),
   },
 ];
 
@@ -1331,6 +1428,9 @@ const wireCases: ReadonlyArray<{
   readonly field: Schema.Codec<any, any>;
   readonly value: (canary: string) => unknown;
   readonly plain: ReadonlyArray<string>;
+  // The stored text that must not reach a snapshot or a report, when it is not
+  // the canary itself.
+  readonly secret?: (canary: string) => ReadonlyArray<string>;
 }> = [
   {
     form: "a struct of secrets decoded into a struct with a bare Redacted and a plain field",
@@ -1455,14 +1555,163 @@ const wireCases: ReadonlyArray<{
     value: (c) => ({ [c]: label }),
     plain: [],
   },
+  {
+    form: "a union of a secret struct and a plain string decoded into an option of the struct",
+    field: Schema.Union([SecretMember, Schema.String]).pipe(
+      Schema.decodeTo(
+        SecretMember.pipe(Schema.toType, Schema.Option),
+        SchemaTransformation.transform({
+          decode: (member: any) =>
+            Option.some(
+              typeof member === "string"
+                ? { kind: "a", token: Redacted.make(member) }
+                : member,
+            ),
+          encode: (held: any) => Option.getOrThrow(held),
+        }) as never,
+      ),
+    ),
+    value: (c) => c,
+    plain: [],
+  },
+  {
+    form: "a union of a secret and a number decoded into an option of the secret",
+    field: Schema.Union([Secret, Schema.Finite]).pipe(
+      Schema.decodeTo(
+        Secret.pipe(Schema.toType, Schema.Option),
+        SchemaTransformation.transform({
+          decode: (held: any) =>
+            Option.some(
+              typeof held === "number" ? Redacted.make(String(held)) : held,
+            ),
+          encode: (held: any) => Option.getOrThrow(held),
+        }) as never,
+      ),
+    ),
+    value: () => 987_654_321,
+    plain: [],
+    secret: () => ["987654321"],
+  },
+  {
+    form: "a struct whose decode swaps its plain and secret fields",
+    field: SecretPair.pipe(
+      Schema.decode({
+        decode: SchemaGetter.transform((value: any) => ({
+          plain: Redacted.value(value.secret),
+          secret: Redacted.make(value.plain),
+        })),
+        encode: SchemaGetter.transform((value: any) => ({
+          plain: Redacted.value(value.secret),
+          secret: Redacted.make(value.plain),
+        })),
+      }) as never,
+    ),
+    value: (c) => ({ plain: `${c}-plain`, secret: `${c}-secret` }),
+    plain: [],
+  },
+  {
+    form: "a struct decoded into its own decoded type with its plain and secret fields swapped",
+    field: SecretPair.pipe(
+      Schema.decodeTo(
+        SecretPair.pipe(Schema.toType),
+        SchemaTransformation.transform({
+          decode: (value: any) => ({
+            plain: Redacted.value(value.secret),
+            secret: Redacted.make(value.plain),
+          }),
+          encode: (value: any) => ({
+            plain: Redacted.value(value.secret),
+            secret: Redacted.make(value.plain),
+          }),
+        }) as never,
+      ),
+    ),
+    value: (c) => ({ plain: `${c}-plain`, secret: `${c}-secret` }),
+    plain: [],
+  },
+  {
+    form: "a declaration whose type parameter is toType of the wire and whose transformation swaps fields",
+    field: SecretPair.pipe(
+      Schema.decodeTo(
+        SecretPair.pipe(Schema.toType, Schema.Option),
+        SchemaTransformation.transform({
+          decode: (value: any) =>
+            Option.some({
+              plain: Redacted.value(value.secret),
+              secret: Redacted.make(value.plain),
+            }),
+          encode: (held: any) => Option.getOrThrow(held),
+        }) as never,
+      ),
+    ),
+    value: (c) => ({ plain: `${c}-plain`, secret: `${c}-secret` }),
+    plain: [],
+  },
+  {
+    form: "a struct with a secret re-decoded through a passthrough",
+    field: Schema.Struct({ token: Secret, label: Schema.String }).pipe(
+      Schema.decode({
+        decode: SchemaGetter.passthrough(),
+        encode: SchemaGetter.passthrough(),
+      }),
+    ),
+    value: (c) => ({ token: c, label }),
+    plain: [label],
+  },
+  {
+    form: "an option of a struct with a secret and a plain label",
+    field: Schema.OptionFromNullOr(
+      Schema.Struct({ token: Secret, label: Schema.String }),
+    ),
+    value: (c) => ({ token: c, label }),
+    plain: [label],
+  },
+  {
+    form: "a class with a secret, which the kit cannot name, so it is secret whole",
+    field: HeldSecret,
+    value: (c) => ({ token: c, label }),
+    plain: [],
+  },
+  {
+    form: "a record keyed by a released secret, re-encoded through a passthrough",
+    field: Schema.Record(Released, Schema.String).pipe(
+      Schema.encode({
+        decode: SchemaGetter.passthrough(),
+        encode: SchemaGetter.passthrough(),
+      }),
+    ),
+    value: (c) => ({ [c]: label }),
+    plain: [],
+  },
+  {
+    form: "a record keyed by a released secret with secret values, re-decoded through a passthrough",
+    field: Schema.Record(Released, Secret).pipe(
+      Schema.decode({
+        decode: SchemaGetter.passthrough(),
+        encode: SchemaGetter.passthrough(),
+      }),
+    ),
+    value: (c) => ({ [c]: `${c}-value` }),
+    plain: [],
+  },
+  {
+    form: "a struct with renamed keys holding a record keyed by a released secret",
+    field: Schema.Struct({
+      data: Schema.Record(Released, Schema.String),
+      label: Schema.String,
+    }).pipe(Schema.encodeKeys({ data: "d" })),
+    value: (c) => ({ d: { [c]: "v" }, label }),
+    plain: [],
+  },
 ];
 
 describe("redaction through the wire node", () => {
   it.effect.each(wireCases)(
     "$form reaches a snapshot and a failure report only as a marker, keeps its plain fields plain, and restores as before",
-    ({ form, field, value, plain }) =>
+    ({ form, field, value, plain, secret }) =>
       Effect.gen(function* () {
         const canary = `canary-wire-${pipe(form, Str.replaceAll(" ", "-"))}`;
+        const secrets = secret?.(canary) ?? [canary];
         const t = formBackend(field);
         yield* call(() => t.mutation(forms.store, { value: value(canary) }));
         const refused = yield* failure(() =>
@@ -1470,8 +1719,10 @@ describe("redaction through the wire node", () => {
         );
         const snapshot = t.exportSnapshot();
         const exported = new TextDecoder().decode(snapshot);
-        expect(exported).not.toContain(canary);
-        expect(report(refused)).not.toContain(canary);
+        for (const text of secrets) {
+          expect(exported).not.toContain(text);
+          expect(report(refused)).not.toContain(text);
+        }
         for (const text of plain) {
           expect(exported).toContain(text);
           expect(report(refused)).toContain(text);
@@ -1485,6 +1736,22 @@ describe("redaction through the wire node", () => {
         );
       }),
   );
+
+  it("keeps no system field of a secret-keyed record as searchable text", () => {
+    const secrets = new Redaction.Secrets();
+    const shape = Schema.Record(Released, Schema.String).ast;
+    Redaction.mark(
+      {
+        "canary-wire-root-key-3f2a": "v",
+        _id: "row-id",
+        _creationTime: 1,
+      },
+      [{ at: [], shape }],
+      secrets,
+    );
+    expect(secrets.searchable()).toContain("canary-wire-root-key-3f2a");
+    expect(secrets.searchable()).not.toContain("_creationTime");
+  });
 
   it("keeps an option's null unmarked", () => {
     const secrets = new Redaction.Secrets();
