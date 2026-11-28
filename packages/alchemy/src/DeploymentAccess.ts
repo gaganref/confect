@@ -419,6 +419,7 @@ const localService = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* dataDirectories;
+  const credentials = yield* Redaction.credentials;
   const refused = (target: {
     readonly deploymentName?: string;
     readonly url?: string;
@@ -435,6 +436,10 @@ const localService = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
     );
+  // A key is registered as soon as it is read, so a step that runs before
+  // the push, such as `prepare`, cannot print it either.
+  const registered = (key: Redacted.Redacted<string>) =>
+    credentials.add(key).pipe(Effect.as(key));
   return DeploymentAccess.of({
     kind: "local",
     api: (url) =>
@@ -442,14 +447,14 @@ const localService = Effect.gen(function* () {
         Effect.flatMap(
           Option.match({
             onNone: () => Effect.fail(refused({ url })),
-            onSome: (key) =>
-              Effect.succeed<Redacted.Redacted<string> | undefined>(key),
+            onSome: registered,
           }),
         ),
       ),
     deployKey: ({ name }) =>
       provide(adminKey(name, directory(name))).pipe(
         Effect.mapError(() => refused({ deploymentName: name })),
+        Effect.flatMap(registered),
       ),
   });
 });
