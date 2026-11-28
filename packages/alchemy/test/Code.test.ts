@@ -1124,13 +1124,13 @@ describe("Code command boundary", () => {
       "embedded base64 credentials at offset 1",
       "local-test|>>>???0123456789abcdefg",
       "Schema start\neHhDT05WRVhfU0VMRl9IT1NURURfQURNSU5fS0VZPWxvY2FsLXRlc3R8Pj4+Pz8/MDEyMzQ1Njc4OWFiY2RlZmc7IGRvbmU=\nSchema end",
-      "Schema start\neHhDT05WRVhfU0VMRl9IT1NURURfQURNSU5fS0VZPW<REDACTED>c7IGRvbmU=\nSchema end",
+      "Schema start\neHhDT05WRVhfU0VMRl9IT1NURURfQURNSU5fS0VZPW<REDACTED>7IGRvbmU=\nSchema end",
     ],
     [
       "embedded base64url credentials at offset 1",
       "local-test|>>>???0123456789abcdefg",
       "Schema start\neHhDT05WRVhfU0VMRl9IT1NURURfQURNSU5fS0VZPWxvY2FsLXRlc3R8Pj4-Pz8_MDEyMzQ1Njc4OWFiY2RlZmc7IGRvbmU=\nSchema end",
-      "Schema start\neHhDT05WRVhfU0VMRl9IT1NURURfQURNSU5fS0VZPW<REDACTED>c7IGRvbmU=\nSchema end",
+      "Schema start\neHhDT05WRVhfU0VMRl9IT1NURURfQURNSU5fS0VZPW<REDACTED>7IGRvbmU=\nSchema end",
     ],
     [
       "embedded base64 credentials at offset 2",

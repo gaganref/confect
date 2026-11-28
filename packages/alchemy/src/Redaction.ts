@@ -3,6 +3,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as Redacted from "effect/Redacted";
 import * as Str from "effect/String";
 import { Buffer } from "node:buffer";
@@ -62,12 +63,27 @@ const forms = (credential: string): ReadonlyArray<string> => {
   );
 };
 
+// Where `source` matches in `text`, as `[start, end)`, including matches that
+// begin inside an earlier one.
+const matches = (source: string, text: string) => {
+  const pattern = new RegExp(source, "g");
+  const found: Array<readonly [number, number]> = [];
+  let match = pattern.exec(text);
+  while (match !== null) {
+    found.push([match.index, match.index + match[0].length]);
+    pattern.lastIndex = match.index + 1;
+    match = pattern.exec(text);
+  }
+  return found;
+};
+
 /**
  * Replace every Convex credential shape, and each form of each of `secrets` as
  * written, base64-encoded, base64url-encoded or percent-encoded, with
  * {@link redaction}. A secret's forms are the secret without a `Bearer ` or
  * `Convex ` scheme and the token after each of its `|`. Forms shorter than
- * eight characters are left alone.
+ * eight characters are left alone. Where matches overlap, as when one secret is
+ * a prefix of another, one {@link redaction} replaces all of them.
  *
  * @stability unstable
  */
@@ -76,8 +92,8 @@ export const redact = (text: string, secrets: ReadonlyArray<string>) => {
     Arr.flatMap(secrets, forms),
     (value) => value.length >= minimumCredentialLength,
   );
-  const pattern = new RegExp(
-    Arr.join(
+  const spans = Arr.sort(
+    Arr.flatMap(
       [
         "(?:prod|dev|preview|project|custom|team):[^\\s|]+\\|[^\\s\\\\\"'&)]+",
         ...Arr.map(credentials, percentEncoded),
@@ -86,11 +102,20 @@ export const redact = (text: string, secrets: ReadonlyArray<string>) => {
           escape,
         ),
       ],
-      "|",
+      (source) => matches(source, text),
     ),
-    "g",
+    Order.Tuple([Order.Number, Order.Number]),
   );
-  return Str.replace(pattern, redaction)(text);
+  // A span that starts inside the last redaction extends it.
+  const [shown, maskedTo] = Arr.reduce(
+    spans,
+    ["", 0] as readonly [string, number],
+    ([before, to], [start, end]): readonly [string, number] =>
+      start >= to
+        ? [`${before}${Str.slice(to, start)(text)}${redaction}`, end]
+        : [before, Math.max(to, end)],
+  );
+  return `${shown}${Str.slice(maskedTo)(text)}`;
 };
 
 /**
