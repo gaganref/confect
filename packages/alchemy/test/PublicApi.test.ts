@@ -2,11 +2,15 @@ import type { ConvexClientError } from "@confect/alchemy/ConvexClient";
 import type { Input, InputProps } from "alchemy/Input";
 import * as Output from "alchemy/Output";
 import { Confect, Convex } from "@confect/alchemy";
+import * as Redaction from "@confect/alchemy/Redaction";
 import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import * as Alchemy from "alchemy";
+import * as Arr from "effect/Array";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Order from "effect/Order";
+import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import {
@@ -105,6 +109,16 @@ describe("public API", () => {
     expectTypeOf<
       Convex.DeploymentAccess.DeploymentGrantUnproven["reason"]
     >().toEqualTypeOf<"Minted" | "LoginKeyListed" | "ListingFailed">();
+  });
+
+  it("exports only the documented names from Redaction", () => {
+    for (const module of [Redaction, Convex.Redaction])
+      expect(Arr.sort(Record.keys(module), Order.String)).toEqual([
+        "Credentials",
+        "layer",
+        "redact",
+        "redaction",
+      ]);
   });
 
   it("accepts a credential set the caller built for the providers", () => {
