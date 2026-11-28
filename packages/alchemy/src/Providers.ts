@@ -18,6 +18,13 @@ import * as PushLock from "./internal/PushLock.js";
 import { managementTokenLayer } from "./internal/AuthProvider.js";
 import * as Redaction from "./Redaction.js";
 
+// The caller's set when it provides one, so the run's secrets and the
+// providers' credentials share every boundary; otherwise one of their own.
+const runCredentials = Layer.effect(
+  Redaction.Credentials,
+  Redaction.credentials,
+);
+
 export class Providers extends Provider.ProviderCollection<Providers>()(
   "@confect/alchemy/Providers",
 ) {}
@@ -29,6 +36,11 @@ export class Providers extends Provider.ProviderCollection<Providers>()(
  * backend, so one stack definition serves both. `access` chooses how a live run
  * reaches its deployments and defaults to `DeploymentAccess.grant`; local
  * providers always use the local backend's admin key.
+ *
+ * Every boundary redacts against one `Redaction.Credentials` set. The layer
+ * uses a set the caller provides, so a secret the caller adds to it at any time
+ * is redacted too, and the caller's set redacts what the providers handled.
+ * Without one, the layer makes its own.
  *
  * @stability unstable
  */
@@ -98,5 +110,5 @@ export const providers = (options?: {
     Layer.provide(PushLock.layer()),
     // One credential set for the run, so every boundary redacts what any
     // other handled.
-    Layer.provide(Redaction.layer),
+    Layer.provide(runCredentials),
   );

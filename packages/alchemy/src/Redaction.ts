@@ -126,16 +126,16 @@ const make = Effect.sync(() => {
 });
 
 /**
- * A new, empty set. Provide it once around `Convex.providers` to share one set
- * between the providers and the rest of a run.
+ * A new, empty set. Provide one around `Convex.providers` to share it between
+ * the providers and the rest of a run.
  *
  * @stability unstable
  */
 export const layer = Layer.effect(Credentials, make);
 
 /**
- * The run's set, or outside `Convex.providers` a set of the caller's own, so
- * each public layer still redacts what it handled itself.
+ * The set in context, or else a new one, so each public layer still redacts
+ * what it handled itself.
  *
  * @internal
  */
