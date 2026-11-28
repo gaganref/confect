@@ -501,6 +501,82 @@ process.exit(1);`,
   );
 });
 
+it.live(
+  "adds each run's login to its own caller set when two runs share one memo map",
+  () => {
+    const fetch: typeof globalThis.fetch = Object.assign(
+      (...[input]: Parameters<typeof globalThis.fetch>) => {
+        const url = input instanceof Request ? input.url : String(input);
+        return url === "https://api.convex.dev/v1/projects/1"
+          ? Promise.resolve(Response.json(testProject()))
+          : rejectRequest(input);
+      },
+      { preconnect: () => undefined },
+    );
+    return Effect.gen(function* () {
+      const memoMap = yield* Layer.makeMemoMap;
+      const scope = yield* Effect.scope;
+      const services = yield* Layer.buildWithMemoMap(
+        Layer.mergeAll(
+          stackEnvironment(fetch),
+          Layer.succeed(AlchemyContext, {
+            dotAlchemy: ".alchemy",
+            dev: false,
+            adopt: false,
+          }),
+        ),
+        memoMap,
+        scope,
+      );
+      const run = Effect.fn(function* (login: string) {
+        const set = yield* Layer.build(Redaction.layer);
+        const context = yield* Layer.buildWithMemoMap(
+          Convex.providers({ token: Redacted.make(login) }).pipe(
+            Layer.provide(Layer.succeedContext(set)),
+          ),
+          memoMap,
+          scope,
+        );
+        const provider = (yield* Providers.pipe(
+          Effect.provideContext(context),
+        )).get(Convex.Project.Type);
+        assert(provider !== undefined);
+        const projects = yield* providerForMode(provider, "live");
+        assert(projects?.read !== undefined);
+        return {
+          credentials: yield* Redaction.Credentials.pipe(
+            Effect.provideContext(set),
+          ),
+          read: projects.read({
+            ...lifecycle,
+            olds: { teamId: 10, name: "example" },
+            output: {
+              projectId: 1,
+              teamId: 10,
+              name: "example",
+              slug: "example",
+            },
+          }),
+        };
+      });
+      return yield* Effect.gen(function* () {
+        const first = yield* run("FirstRunManagementLogin0123");
+        const second = yield* run("SecondRunManagementLogin0123");
+        yield* first.read;
+        yield* second.read;
+        const shown = (credentials: Redaction.Credentials["Service"]) =>
+          credentials.redact(
+            "FirstRunManagementLogin0123 SecondRunManagementLogin0123",
+          );
+        expect([shown(first.credentials), shown(second.credentials)]).toEqual([
+          "<REDACTED> SecondRunManagementLogin0123",
+          "FirstRunManagementLogin0123 <REDACTED>",
+        ]);
+      }).pipe(Effect.provideContext(services));
+    }).pipe(Effect.scoped);
+  },
+);
+
 const Token = Schema.Struct({ token: Schema.RedactedFromValue(Schema.String) });
 let profileNumber = 0;
 const requestHarness = (
