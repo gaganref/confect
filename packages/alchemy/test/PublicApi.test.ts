@@ -6,6 +6,7 @@ import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import * as Alchemy from "alchemy";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import {
@@ -104,6 +105,27 @@ describe("public API", () => {
     expectTypeOf<
       Convex.DeploymentAccess.DeploymentGrantUnproven["reason"]
     >().toEqualTypeOf<"Minted" | "LoginKeyListed" | "ListingFailed">();
+  });
+
+  it("accepts a credential set the caller built for the providers", () => {
+    const run = Effect.gen(function* () {
+      const context = yield* Layer.build(Convex.Redaction.layer);
+      const credentials = yield* Convex.Redaction.Credentials.pipe(
+        Effect.provideContext(context),
+      );
+      yield* credentials.add(Redacted.make("type-test-placeholder"));
+      const providers = Convex.providers().pipe(
+        Layer.provide(Layer.succeedContext(context)),
+      );
+      return { providers, shown: credentials.redact("text") };
+    });
+    expectTypeOf<Effect.Success<typeof run>["shown"]>().toEqualTypeOf<string>();
+    expectTypeOf<
+      Layer.Success<Effect.Success<typeof run>["providers"]>
+    >().toEqualTypeOf<Convex.Providers>();
+    expectTypeOf(Convex.Redaction.redact).toEqualTypeOf<
+      (text: string, secrets: ReadonlyArray<string>) => string
+    >();
   });
 
   it("takes no deployment credential as a resource prop", () => {

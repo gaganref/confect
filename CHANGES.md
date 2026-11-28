@@ -2204,6 +2204,24 @@ when the deployment lists no key under its name.
 Changeset: `alchemy-deployment-access.md`.
 Upstream: not planned; the Alchemy providers are fork-only.
 
+### Share the run's credential set with the caller
+
+Frame needs one redaction set per deploy run that covers its own secrets as
+well as the Convex login and keys. The set lived in an internal module that the
+export map hides, and `Convex.providers()` always provided a set of its own, so
+a set from the caller never reached the providers' boundaries.
+
+The module is now public as `@confect/alchemy/Redaction`, also reachable as
+`Convex.Redaction`. It exports `Credentials`, `layer`, `redact` and
+`redaction`. `Convex.providers()` uses the `Credentials` set in its context and
+builds its own only when none is there, so a value the caller adds after the
+layer is built is redacted in fork errors and CLI output, and the caller's set
+redacts the login the providers resolved. Without a caller's set nothing
+changes.
+
+Changeset: `alchemy-public-redaction.md`.
+Upstream: not planned; the Alchemy providers are fork-only.
+
 ### Supply open mount settings from the deployment
 
 `Backend.mounts` takes each mount's open settings from the generated manifest

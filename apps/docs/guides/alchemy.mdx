@@ -104,6 +104,32 @@ Request errors omit credentials embedded in server codes. An empty credential st
 
 Each run keeps one set of the credentials it handled: the management login and every deploy key or admin key it was supplied, obtained or sent. Text from Convex or from the CLI is checked against every form of each one before it reaches an error, a span or a diagnostic. That covers the whole credential, the part after its `Bearer ` or `Convex ` scheme, and the token after each `|`, so `dev:<deployment>|project:<team>:<project>|<token>` is matched as written, without its prefix and as the bare token. A failing function's message and path, a server code, a failed push's output, a mount's `init` failure and a health answer are all redacted against the set; a mount step's function name comes from the deployment, so the path is redacted too. A key that `create_deploy_key` returns joins the set before the call returns. Spans that would end with a decoded response body are not recorded, and a function's answer stays redacted until its span ends. Errors that carry only identifiers Convex assigns or validates, such as key, stream and limit IDs, listed key names, domains and variable names, are not redacted.
 
+### Share the credential set with your run
+
+`Convex.Redaction` exposes the set so the code around a stack can hide its own secrets the same way. `Convex.Redaction.layer` makes a new, empty `Convex.Redaction.Credentials` set. `Convex.providers()` uses a set it finds in its context and makes its own only when none is there. A run that provides one set gets two things. Every secret it adds, at any time, is redacted wherever the providers redact. Its own text can also be redacted against the management login and every key the providers handled.
+
+```ts
+import { Convex } from "@confect/alchemy";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
+
+const run = Effect.gen(function* () {
+  const context = yield* Layer.build(Convex.Redaction.layer);
+  const credentials = yield* Convex.Redaction.Credentials.pipe(
+    Effect.provideContext(context),
+  );
+  yield* credentials.add(Redacted.make("vendor-api-key-value"));
+  const providers = Convex.providers().pipe(
+    Layer.provide(Layer.succeedContext(context)),
+  );
+  // Pass `providers` to the stack, and show your own output through
+  // `credentials.redact(text)`.
+});
+```
+
+`Convex.Redaction.redact(text, secrets)` applies the same rules to one piece of text without a set, and `Convex.Redaction.redaction` is the `<REDACTED>` text that replaces a match. Forms shorter than eight characters are left alone. A set only grows, so two runs that share one set redact each other's secrets too. Build one set for each run.
+
 ## Choose how a run reaches its deployments
 
 Every call to a deployment takes its credential from `DeploymentAccess`, a service the providers build for each run. No resource takes a deploy key as a prop. The deploy path keeps no credential in state under any access kind; only a declared `Convex.DeployKey` stores its key, as described in [Mint a named deploy key](#mint-a-named-deploy-key). Choose the kind with `Convex.providers({ access })`:
