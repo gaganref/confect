@@ -17,6 +17,10 @@ export {
  * @stability unstable
  */
 export * as DeploymentAccess from "./DeploymentAccess.js";
+/**
+ * @stability unstable
+ */
+export * as Redaction from "./Redaction.js";
 export {
   EnvironmentVariables,
   type EnvironmentVariablesProps,

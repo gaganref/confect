@@ -13,7 +13,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { stripVTControlCharacters } from "node:util";
-import * as Redaction from "./Redaction.js";
+import * as Redaction from "../Redaction.js";
 
 export interface PrepareCommand {
   readonly command: string;

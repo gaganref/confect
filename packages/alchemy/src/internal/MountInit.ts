@@ -6,7 +6,7 @@ import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { ConvexClient, ConvexFunctionError } from "../ConvexClient.js";
 import { functionsDirectory } from "./FunctionsDirectory.js";
-import * as Redaction from "./Redaction.js";
+import * as Redaction from "../Redaction.js";
 
 export class MountInitFailed extends Schema.TaggedError<
   MountInitFailed,

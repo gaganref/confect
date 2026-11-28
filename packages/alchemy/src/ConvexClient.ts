@@ -20,7 +20,7 @@ import * as Array from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Option from "effect/Option";
 import { credentialsHint, ManagementToken } from "./internal/AuthProvider.js";
-import * as Redaction from "./internal/Redaction.js";
+import * as Redaction from "./Redaction.js";
 
 export type Project = ManagementApi.ProjectResponse;
 export type CreatedProject = ManagementApi.PlatformCreateProjectResponse;

@@ -46,7 +46,7 @@ import { pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import { assertIs } from "./internal/assertIs";
 import { recordSpans } from "./fixtures/Spans";
-import * as Redaction from "../src/internal/Redaction";
+import * as Redaction from "@confect/alchemy/Redaction";
 
 const serialize = (value: unknown) =>
   Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(value).pipe(
@@ -887,7 +887,7 @@ describe("Code command boundary", () => {
     () =>
       Effect.gen(function* () {
         const services = yield* Layer.build(
-          Layer.mergeAll(NodeServices.layer, Redaction.credentialsLayer),
+          Layer.mergeAll(NodeServices.layer, Redaction.layer),
         );
         return yield* Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
@@ -1280,7 +1280,7 @@ process.exit(7);`,
         const services = yield* Layer.build(
           runnerLayer.pipe(
             Layer.provideMerge(
-              Layer.mergeAll(NodeServices.layer, Redaction.credentialsLayer),
+              Layer.mergeAll(NodeServices.layer, Redaction.layer),
             ),
           ),
         );
@@ -1341,10 +1341,7 @@ process.exit(1);`,
             const services = yield* Layer.build(
               runnerLayer.pipe(
                 Layer.provideMerge(
-                  Layer.mergeAll(
-                    NodeServices.layer,
-                    Redaction.credentialsLayer,
-                  ),
+                  Layer.mergeAll(NodeServices.layer, Redaction.layer),
                 ),
               ),
             );

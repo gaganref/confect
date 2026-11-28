@@ -9,6 +9,8 @@ import { Buffer } from "node:buffer";
 
 /**
  * What a redacted credential reads as.
+ *
+ * @stability unstable
  */
 export const redaction = "<REDACTED>";
 
@@ -46,16 +48,12 @@ const percentEncoded = (value: string) =>
     "",
   );
 
-/**
- * Every form in which a credential can reach text: the credential without an
- * `Authorization` scheme, and the token after each of its `|`. A deploy key
- * `dev:<deployment>|<login>` wraps a login, and a login such as
- * `project:<team>:<project>|<token>` wraps its token, so either may be echoed
- * alone.
- *
- * @internal
- */
-export const forms = (credential: string): ReadonlyArray<string> => {
+// Every form in which a credential can reach text: the credential without an
+// `Authorization` scheme, and the token after each of its `|`. A deploy key
+// `dev:<deployment>|<login>` wraps a login, and a login such as
+// `project:<team>:<project>|<token>` wraps its token, so either may be echoed
+// alone.
+const forms = (credential: string): ReadonlyArray<string> => {
   const parts = Str.split("|")(
     Str.replace(/^(?:Bearer|Convex) /, "")(credential),
   );
@@ -66,10 +64,12 @@ export const forms = (credential: string): ReadonlyArray<string> => {
 
 /**
  * Replace every Convex credential shape, and each form of each of `secrets` as
- * written, base64-encoded or percent-encoded, with {@link redaction}. Forms
- * shorter than eight characters are left alone.
+ * written, base64-encoded, base64url-encoded or percent-encoded, with
+ * {@link redaction}. A secret's forms are the secret without a `Bearer ` or
+ * `Convex ` scheme and the token after each of its `|`. Forms shorter than
+ * eight characters are left alone.
  *
- * @internal
+ * @stability unstable
  */
 export const redact = (text: string, secrets: ReadonlyArray<string>) => {
   const credentials = Arr.filter(
@@ -94,13 +94,14 @@ export const redact = (text: string, secrets: ReadonlyArray<string>) => {
 };
 
 /**
- * The credentials a run has handled: the management login, and every deploy key
- * or admin key it was supplied, obtained or sent. Each boundary that builds an
- * error, a span or a diagnostic from outside text redacts that text against the
- * whole set, so a credential one part of the run handled cannot surface through
- * another.
+ * The credentials a run has handled: the management login, every deploy key or
+ * admin key it was supplied, obtained or sent, and every secret the caller
+ * adds. Each boundary that builds an error, a span or a diagnostic from outside
+ * text redacts that text against the whole set, so a credential one part of the
+ * run handled cannot surface through another. `Convex.providers` uses the set
+ * in its context, so a caller that provides one shares it with every boundary.
  *
- * @internal
+ * @stability unstable
  */
 export class Credentials extends Context.Service<
   Credentials,
@@ -113,7 +114,7 @@ export class Credentials extends Context.Service<
      */
     readonly redact: (text: string) => string;
   }
->()("@confect/alchemy/internal/Redaction/Credentials") {}
+>()("@confect/alchemy/Redaction/Credentials") {}
 
 const make = Effect.sync(() => {
   const known = new Set<string>();
@@ -125,11 +126,12 @@ const make = Effect.sync(() => {
 });
 
 /**
- * One set for a whole run; `Convex.providers` provides it.
+ * A new, empty set. Provide it once around `Convex.providers` to share one set
+ * between the providers and the rest of a run.
  *
- * @internal
+ * @stability unstable
  */
-export const credentialsLayer = Layer.effect(Credentials, make);
+export const layer = Layer.effect(Credentials, make);
 
 /**
  * The run's set, or outside `Convex.providers` a set of the caller's own, so
