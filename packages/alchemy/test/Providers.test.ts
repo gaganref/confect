@@ -76,7 +76,7 @@ const stackEnvironment = (fetch: typeof globalThis.fetch = denyFetch) =>
       actions: {},
     }),
     FetchHttpClient.layer.pipe(
-      Layer.provideMerge(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
     ),
   );
 
@@ -310,15 +310,10 @@ interface CallerSetRun {
   readonly push: Effect.Effect<Exit.Exit<unknown, unknown>>;
 }
 
-// How a caller provides its set: the layer itself, which the providers' own
-// fallback could share by layer identity, or a set it built before the run.
-type CallerSet = "layer" | "built";
-
-// Live providers under a credential set the caller provides, with a `convex`
-// CLI that runs `cli` and a management API that answers with `answer`.
+// Live providers given a credential set the caller made, with a `convex` CLI
+// that runs `cli` and a management API that answers with `answer`.
 const callerSetRun = <A, E>(
   options: {
-    readonly set: CallerSet;
     readonly cli: string;
     readonly answer: () => Response;
   },
@@ -351,17 +346,15 @@ const callerSetRun = <A, E>(
       const dotAlchemy = yield* fs.makeTempDirectoryScoped({
         prefix: "confect-providers-caller-state-",
       });
-      const built = yield* Layer.build(Redaction.layer);
-      const callerSet =
-        options.set === "layer" ? Redaction.layer : Layer.succeedContext(built);
+      const credentials = yield* Redaction.make;
       const run = yield* Layer.build(
         Convex.providers({
           token: Redacted.make(callerLogin),
           access: Convex.DeploymentAccess.deployKey(
             Redacted.make("prod:happy-otter-123|supplied-key-text"),
           ),
+          credentials,
         }).pipe(
-          Layer.provideMerge(callerSet),
           Layer.provide(
             Layer.succeed(AlchemyContext, {
               dotAlchemy,
@@ -372,9 +365,6 @@ const callerSetRun = <A, E>(
         ),
       );
       const collection = yield* Providers.pipe(Effect.provideContext(run));
-      const credentials = yield* Redaction.Credentials.pipe(
-        Effect.provideContext(run),
-      );
       const projectProvider = collection.get(Convex.Project.Type);
       const codeProvider = collection.get(Convex.Code.Type);
       assert(projectProvider !== undefined && codeProvider !== undefined);
@@ -433,16 +423,12 @@ const callerLogin = "OpaqueManagementLogin0123456789";
 const callerSecret = "VendorSecret0123456789";
 const callerSecretBase64 = "VmVuZG9yU2VjcmV0MDEyMzQ1Njc4OQ==";
 
-describe.each([
-  { set: "layer", how: "provided as Redaction.layer" },
-  { set: "built", how: "built before the run" },
-] as const)("providers with a caller's credential set $how", ({ set }) => {
+describe("providers with a caller's credential set", () => {
   it.live(
-    "masks a secret the caller adds after the layer is built in a management error and in CLI output",
+    "masks a secret the caller adds after the providers are built in a management error and in CLI output",
     () =>
       callerSetRun(
         {
-          set,
           cli: `const { writeSync } = require('node:fs');
 writeSync(1, 'Using ${callerSecret}\\n');
 writeSync(2, 'Sent ${callerSecretBase64}\\n');
@@ -482,7 +468,6 @@ process.exit(1);`,
   it.live("adds the login a management call resolved to the caller's set", () =>
     callerSetRun(
       {
-        set,
         cli: "process.exit(1);",
         answer: () => Response.json(testProject()),
       },
@@ -500,82 +485,6 @@ process.exit(1);`,
     ),
   );
 });
-
-it.live(
-  "adds each run's login to its own caller set when two runs share one memo map",
-  () => {
-    const fetch: typeof globalThis.fetch = Object.assign(
-      (...[input]: Parameters<typeof globalThis.fetch>) => {
-        const url = input instanceof Request ? input.url : String(input);
-        return url === "https://api.convex.dev/v1/projects/1"
-          ? Promise.resolve(Response.json(testProject()))
-          : rejectRequest(input);
-      },
-      { preconnect: () => undefined },
-    );
-    return Effect.gen(function* () {
-      const memoMap = yield* Layer.makeMemoMap;
-      const scope = yield* Effect.scope;
-      const services = yield* Layer.buildWithMemoMap(
-        Layer.mergeAll(
-          stackEnvironment(fetch),
-          Layer.succeed(AlchemyContext, {
-            dotAlchemy: ".alchemy",
-            dev: false,
-            adopt: false,
-          }),
-        ),
-        memoMap,
-        scope,
-      );
-      const run = Effect.fn(function* (login: string) {
-        const set = yield* Layer.build(Redaction.layer);
-        const context = yield* Layer.buildWithMemoMap(
-          Convex.providers({ token: Redacted.make(login) }).pipe(
-            Layer.provide(Layer.succeedContext(set)),
-          ),
-          memoMap,
-          scope,
-        );
-        const provider = (yield* Providers.pipe(
-          Effect.provideContext(context),
-        )).get(Convex.Project.Type);
-        assert(provider !== undefined);
-        const projects = yield* providerForMode(provider, "live");
-        assert(projects?.read !== undefined);
-        return {
-          credentials: yield* Redaction.Credentials.pipe(
-            Effect.provideContext(set),
-          ),
-          read: projects.read({
-            ...lifecycle,
-            olds: { teamId: 10, name: "example" },
-            output: {
-              projectId: 1,
-              teamId: 10,
-              name: "example",
-              slug: "example",
-            },
-          }),
-        };
-      });
-      return yield* Effect.gen(function* () {
-        const first = yield* run("FirstRunManagementLogin0123");
-        const second = yield* run("SecondRunManagementLogin0123");
-        yield* first.read;
-        yield* second.read;
-        const shown = (credentials: Redaction.Credentials["Service"]) =>
-          credentials.redact(
-            "FirstRunManagementLogin0123 SecondRunManagementLogin0123",
-          );
-        expect([shown(first.credentials), shown(second.credentials)]).toEqual([
-          "<REDACTED> SecondRunManagementLogin0123",
-          "FirstRunManagementLogin0123 <REDACTED>",
-        ]);
-      }).pipe(Effect.provideContext(services));
-    }).pipe(Effect.scoped);
-  },
-);
 
 it.live("masks the local admin key in the output of a failing prepare", () =>
   Effect.gen(function* () {

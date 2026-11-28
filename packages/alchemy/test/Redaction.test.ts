@@ -1,7 +1,6 @@
 import * as Redaction from "@confect/alchemy/Redaction";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 
 const secret = "vendor-key>>?0123456789";
@@ -116,12 +115,9 @@ describe("redact", () => {
 });
 
 describe("Credentials", () => {
-  it.effect("masks a value added after the layer is built", () =>
+  it.effect("masks a value added after the set is made", () =>
     Effect.gen(function* () {
-      const services = yield* Layer.build(Redaction.layer);
-      const credentials = yield* Redaction.Credentials.pipe(
-        Effect.provideContext(services),
-      );
+      const credentials = yield* Redaction.make;
       expect(credentials.redact(`got ${secret} back`)).toBe(
         `got ${secret} back`,
       );
@@ -129,36 +125,32 @@ describe("Credentials", () => {
       expect(credentials.redact(`got ${secret} back`)).toBe(
         "got <REDACTED> back",
       );
-    }).pipe(Effect.scoped),
+    }),
   );
 
   it.effect(
     "keeps masking every other value after one with an unpaired surrogate is added",
     () =>
       Effect.gen(function* () {
-        const services = yield* Layer.build(Redaction.layer);
-        const credentials = yield* Redaction.Credentials.pipe(
-          Effect.provideContext(services),
-        );
+        const credentials = yield* Redaction.make;
         yield* credentials.add(Redacted.make(secret));
         yield* credentials.add(Redacted.make("Lone\uDC00Surrogate"));
         expect(credentials.redact(`got ${secret} back`)).toBe(
           "got <REDACTED> back",
         );
-      }).pipe(Effect.scoped),
+      }),
   );
 
-  it.effect("starts each build of the layer with an empty set", () =>
+  it.effect("makes a new, empty set each time", () =>
     Effect.gen(function* () {
-      const first = yield* Layer.build(Redaction.layer);
-      const second = yield* Layer.build(Redaction.layer);
-      yield* Effect.flatMap(Redaction.Credentials, (credentials) =>
-        credentials.add(Redacted.make(secret)),
-      ).pipe(Effect.provideContext(first));
-      const shown = yield* Effect.map(Redaction.Credentials, (credentials) =>
-        credentials.redact(`got ${secret} back`),
-      ).pipe(Effect.provideContext(second));
-      expect(shown).toBe(`got ${secret} back`);
-    }).pipe(Effect.scoped),
+      const first = yield* Redaction.make;
+      const second = yield* Redaction.make;
+      yield* first.add(Redacted.make(secret));
+      yield* second.add(Redacted.make(spaced));
+      expect([
+        first.redact(`${secret} ${spaced}`),
+        second.redact(`${secret} ${spaced}`),
+      ]).toEqual([`<REDACTED> ${spaced}`, `${secret} <REDACTED>`]);
+    }),
   );
 });

@@ -115,22 +115,17 @@ describe("public API", () => {
     for (const module of [Redaction, Convex.Redaction])
       expect(Arr.sort(Record.keys(module), Order.String)).toEqual([
         "Credentials",
-        "layer",
+        "make",
         "redact",
         "redaction",
       ]);
   });
 
-  it("accepts a credential set the caller built for the providers", () => {
+  it("accepts a credential set the caller made for the providers", () => {
     const run = Effect.gen(function* () {
-      const context = yield* Layer.build(Convex.Redaction.layer);
-      const credentials = yield* Convex.Redaction.Credentials.pipe(
-        Effect.provideContext(context),
-      );
+      const credentials = yield* Convex.Redaction.make;
       yield* credentials.add(Redacted.make("type-test-placeholder"));
-      const providers = Convex.providers().pipe(
-        Layer.provide(Layer.succeedContext(context)),
-      );
+      const providers = Convex.providers({ credentials });
       return { providers, shown: credentials.redact("text") };
     });
     expectTypeOf<Effect.Success<typeof run>["shown"]>().toEqualTypeOf<string>();
