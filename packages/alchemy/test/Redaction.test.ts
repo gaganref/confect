@@ -91,9 +91,18 @@ describe("redact", () => {
         "PrefixSecretValue%2FExtended%2BTail",
         "got <REDACTED> back",
       ],
-    ])("masks all of the longer one %s", (_, shown, expected) => {
+    ])("masks all of the longer one %s", (_form, shown, expected) => {
       expect(Redaction.redact(`got ${shown} back`, secrets)).toBe(expected);
     });
+  });
+
+  it("masks a secret with an unpaired surrogate as written, and still masks every other secret", () => {
+    expect(
+      Redaction.redact(`got Lone\uD800Surrogate and ${secret} back`, [
+        "Lone\uD800Surrogate",
+        secret,
+      ]),
+    ).toBe("got <REDACTED> and <REDACTED> back");
   });
 
   it("masks both secrets where the end of one is the start of the next", () => {
@@ -121,6 +130,22 @@ describe("Credentials", () => {
         "got <REDACTED> back",
       );
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "keeps masking every other value after one with an unpaired surrogate is added",
+    () =>
+      Effect.gen(function* () {
+        const services = yield* Layer.build(Redaction.layer);
+        const credentials = yield* Redaction.Credentials.pipe(
+          Effect.provideContext(services),
+        );
+        yield* credentials.add(Redacted.make(secret));
+        yield* credentials.add(Redacted.make("Lone\uDC00Surrogate"));
+        expect(credentials.redact(`got ${secret} back`)).toBe(
+          "got <REDACTED> back",
+        );
+      }).pipe(Effect.scoped),
   );
 
   it.effect("starts each build of the layer with an empty set", () =>
