@@ -128,9 +128,9 @@ export const redact = (text: string, secrets: ReadonlyArray<string>) => {
  * admin key it was supplied, obtained or sent, and every secret the caller
  * adds. Each boundary that builds an error, a span or a diagnostic from outside
  * text redacts that text against the whole set, so a credential one part of the
- * run handled cannot surface through another. `Convex.providers` takes the
- * set as its `credentials` option and shares it with every boundary. Make one
- * set per run: every run given a set redacts all that set holds.
+ * run handled cannot surface through another. `Convex.providers` takes the set
+ * as its `credentials` option and shares it with every boundary. Make one set
+ * per run: every run given a set redacts all that set holds.
  *
  * @stability unstable
  */

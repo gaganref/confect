@@ -8,7 +8,7 @@ import * as Alchemy from "alchemy";
 import * as Arr from "effect/Array";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
+import type * as Layer from "effect/Layer";
 import * as Order from "effect/Order";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";

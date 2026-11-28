@@ -37,8 +37,8 @@ export class Providers extends Provider.ProviderCollection<Providers>()(
  *
  * Build one provider graph per memo map. Within one memo map, the first graph
  * to resolve a provider variant serves it to every later graph, so a later
- * graph's options, `token`, `access` and `credentials` included, take no
- * effect for that provider.
+ * graph's options, `token`, `access` and `credentials` included, take no effect
+ * for that provider.
  *
  * @stability unstable
  */
