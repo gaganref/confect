@@ -106,23 +106,17 @@ The providers keep one set of the credentials a run handled: the management logi
 
 ### Share the credential set with your run
 
-`Convex.Redaction` exposes the set so the code around a stack can hide its own secrets the same way. `Convex.Redaction.layer` makes a new, empty `Convex.Redaction.Credentials` set. `Convex.providers()` uses a set it finds in its context and makes its own only when none is there. A run that provides one set gets two things. Every secret it adds, at any time, is redacted wherever the providers redact. Its own text can also be redacted against the management login and every key the providers handled.
+`Convex.Redaction` exposes the set so the code around a stack can hide its own secrets the same way. `Convex.Redaction.make` makes a new, empty `Convex.Redaction.Credentials` set. Pass it to `Convex.providers({ credentials })`. Without one, the providers make their own. A run that passes a set gets two things. Every secret it adds, at any time, is redacted wherever the providers redact. Its own text can also be redacted against the management login and every key the providers handled.
 
 ```ts
 import { Convex } from "@confect/alchemy";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 
 const run = Effect.gen(function* () {
-  const context = yield* Layer.build(Convex.Redaction.layer);
-  const credentials = yield* Convex.Redaction.Credentials.pipe(
-    Effect.provideContext(context),
-  );
+  const credentials = yield* Convex.Redaction.make;
   yield* credentials.add(Redacted.make("vendor-api-key-value"));
-  const providers = Convex.providers().pipe(
-    Layer.provide(Layer.succeedContext(context)),
-  );
+  const providers = Convex.providers({ credentials });
   // Pass `providers` to the stack, and show your own output through
   // `credentials.redact(text)`.
 });
@@ -130,7 +124,9 @@ const run = Effect.gen(function* () {
 
 `Convex.Redaction.redact(text, secrets)` applies the same rules to one piece of text without a set, and `Convex.Redaction.redaction` is the `<REDACTED>` text that replaces a match. Forms shorter than eight characters are left alone. Where two matches overlap, as when one secret starts with another, one `<REDACTED>` covers both. A secret with an unpaired surrogate is matched as written and in base64, but not percent-encoded.
 
-Build one set for each run. Given a set, `Convex.providers()` builds its own providers, apart from any other graph in the same memo map, so a run's login and keys join only its own set. A set only grows. Two runs that share one set both add to it, so each run's output is also redacted against the other run's secrets. Without a set, the `Convex.providers()` graphs built in one memo map share one set and the providers that the first graph built.
+Make one set for each run. A set only grows. Two runs that share one set both add to it, so each run's output is also redacted against the other run's secrets.
+
+Build one provider graph per memo map. Within one memo map, the first graph to resolve a provider variant serves it to every later graph, so a later graph's options, `token`, `access` and `credentials` included, take no effect for that provider. [Issue #253](https://github.com/gaganref/confect/issues/253) records this limit.
 
 ## Choose how a run reaches its deployments
 

@@ -2212,14 +2212,15 @@ export map hides, and `Convex.providers()` always provided a set of its own, so
 a set from the caller never reached the providers' boundaries.
 
 The module is now public as `@confect/alchemy/Redaction`, also reachable as
-`Convex.Redaction`. It exports `Credentials`, `layer`, `redact` and
-`redaction`. `Convex.providers()` uses the `Credentials` set in its context and
-builds its own only when none is there, so a value the caller adds after the
+`Convex.Redaction`. It exports `Credentials`, `make`, `redact` and
+`redaction`. `make` returns a new, empty set. `Convex.providers({ credentials })`
+redacts against the set it is given, so a value the caller adds after the
 layer is built is redacted in fork errors and CLI output, and the caller's set
-redacts the login the providers resolved. Given a set, the providers are built
-apart from any other graph in the same memo map, so each run's login and keys
-join only its own set. Without one, graphs built in one memo map still share
-their providers and one set.
+redacts the login the providers resolved. Without `credentials` the providers
+build the same graph as before. Within one memo map, the first graph to
+resolve a provider variant serves it to every later graph, so a later graph's
+`token`, `access` and `credentials` take no effect for that provider. Issue
+gaganref/confect#253 records that limit.
 
 Three redaction gaps close for every caller. `redact` masks the whole of
 overlapping matches, so a secret that starts with another leaves no suffix
