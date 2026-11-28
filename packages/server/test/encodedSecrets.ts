@@ -47,6 +47,83 @@ const WireEnd = Secret.pipe(
 // A record whose keys are secrets only through their encoding.
 const RecordKey = Schema.Record(Released, Schema.String);
 
+// A plain wire field the middle link turns into a `Schema.Redacted`, which the
+// decoded side releases again: the value is a secret between the two links.
+const wrapToken = SchemaTransformation.transform({
+  decode: ({ token }: { readonly token: string }) => ({
+    token: Redacted.make(token),
+  }),
+  encode: ({ token }: { readonly token: Redacted.Redacted<string> }) => ({
+    token: Redacted.value(token),
+  }),
+});
+const unwrapToken = SchemaTransformation.transform({
+  decode: ({ token }: { readonly token: Redacted.Redacted<string> }) => ({
+    token: Redacted.value(token),
+  }),
+  encode: ({ token }: { readonly token: string }) => ({
+    token: Redacted.make(token),
+  }),
+});
+const throughMiddle = (
+  middle: Schema.Codec<any, any>,
+): Schema.Codec<any, any> =>
+  Schema.Struct({ token: Schema.String }).pipe(
+    Schema.decodeTo(
+      middle.pipe(
+        Schema.decodeTo(
+          Schema.Struct({ token: Schema.String }),
+          unwrapToken as never,
+        ),
+      ),
+      wrapToken as never,
+    ),
+  );
+const MiddleRedacted = throughMiddle(
+  Schema.Struct({ token: Schema.Redacted(Schema.String) }),
+);
+const MiddleToType = throughMiddle(
+  Schema.Struct({ token: Secret }).pipe(Schema.toType),
+);
+// The middle link is `toType` of a mutual recursion whose second schema holds
+// the `Schema.Redacted`.
+const MutualA: Schema.Codec<any, any> = Schema.Struct({
+  next: Schema.optionalKey(
+    Schema.suspend((): Schema.Codec<any, any> => MutualB),
+  ),
+});
+const MutualB: Schema.Codec<any, any> = Schema.Struct({
+  token: Schema.Redacted(Schema.String),
+  next: Schema.optionalKey(
+    Schema.suspend((): Schema.Codec<any, any> => MutualA),
+  ),
+});
+const nextToken =
+  (map: (token: any) => any) =>
+  ({ next }: { readonly next: { readonly token: unknown } }) => ({
+    next: { token: map(next.token) },
+  });
+const MiddleMutual: Schema.Codec<any, any> = Schema.Struct({
+  next: Schema.Struct({ token: Schema.String }),
+}).pipe(
+  Schema.decodeTo(
+    MutualA.pipe(
+      Schema.toType,
+      Schema.decodeTo(
+        Schema.Struct({ next: Schema.Struct({ token: Schema.String }) }),
+        SchemaTransformation.transform({
+          decode: nextToken((token) => Redacted.value(token)),
+          encode: nextToken((token) => Redacted.make(token)),
+        }) as never,
+      ),
+    ),
+    SchemaTransformation.transform({
+      decode: nextToken((token) => Redacted.make(token)),
+      encode: nextToken((token) => Redacted.value(token)),
+    }) as never,
+  ),
+);
+
 export interface Shape {
   readonly name: string;
   readonly schema: Schema.Codec<any, any>;
@@ -77,6 +154,21 @@ export const shapes = (): ReadonlyArray<Shape> => [
     name: "a record keyed by a released secret",
     schema: RecordKey,
     wire: (m) => ({ [m]: "v" }),
+  },
+  {
+    name: "a Schema.Redacted in a middle link",
+    schema: MiddleRedacted,
+    wire: (m) => ({ token: m }),
+  },
+  {
+    name: "toType of a struct with a secret in a middle link",
+    schema: MiddleToType,
+    wire: (m) => ({ token: m }),
+  },
+  {
+    name: "toType of a mutual recursion in a middle link",
+    schema: MiddleMutual,
+    wire: (m) => ({ next: { token: m } }),
   },
 ];
 

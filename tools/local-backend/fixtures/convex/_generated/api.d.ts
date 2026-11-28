@@ -378,6 +378,12 @@ export declare const api: {
       >;
       midChainGive: FunctionReference<"mutation", "public", any, any>;
       midChainTake: FunctionReference<"mutation", "public", any, null>;
+      middleGive: FunctionReference<"mutation", "public", any, any>;
+      middleTake: FunctionReference<"mutation", "public", any, null>;
+      middleToTypeGive: FunctionReference<"mutation", "public", any, any>;
+      middleToTypeTake: FunctionReference<"mutation", "public", any, null>;
+      mutualGive: FunctionReference<"mutation", "public", any, any>;
+      mutualTake: FunctionReference<"mutation", "public", any, null>;
       recordGive: FunctionReference<"mutation", "public", any, any>;
       recordTake: FunctionReference<"mutation", "public", any, null>;
       releasedGive: FunctionReference<"mutation", "public", any, any>;

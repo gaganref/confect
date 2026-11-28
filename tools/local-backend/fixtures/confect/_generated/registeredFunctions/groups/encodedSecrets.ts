@@ -20,6 +20,12 @@ export default {
 ["wireEndGive"]: RegisteredConvexFunction.register({ ...definitions["wireEndGive"], handler: forward(definitions["wireEndGive"].handler) }),
 ["recordTake"]: RegisteredConvexFunction.register({ ...definitions["recordTake"], handler: forward(definitions["recordTake"].handler) }),
 ["recordGive"]: RegisteredConvexFunction.register({ ...definitions["recordGive"], handler: forward(definitions["recordGive"].handler) }),
+["middleTake"]: RegisteredConvexFunction.register({ ...definitions["middleTake"], handler: forward(definitions["middleTake"].handler) }),
+["middleGive"]: RegisteredConvexFunction.register({ ...definitions["middleGive"], handler: forward(definitions["middleGive"].handler) }),
+["middleToTypeTake"]: RegisteredConvexFunction.register({ ...definitions["middleToTypeTake"], handler: forward(definitions["middleToTypeTake"].handler) }),
+["middleToTypeGive"]: RegisteredConvexFunction.register({ ...definitions["middleToTypeGive"], handler: forward(definitions["middleToTypeGive"].handler) }),
+["mutualTake"]: RegisteredConvexFunction.register({ ...definitions["mutualTake"], handler: forward(definitions["mutualTake"].handler) }),
+["mutualGive"]: RegisteredConvexFunction.register({ ...definitions["mutualGive"], handler: forward(definitions["mutualGive"].handler) }),
 ["scheduleRecordTake"]: RegisteredConvexFunction.register({ ...definitions["scheduleRecordTake"], handler: forward(definitions["scheduleRecordTake"].handler) }),
 ["jobState"]: RegisteredConvexFunction.register({ ...definitions["jobState"], handler: forward(definitions["jobState"].handler) }),
 } as RegisteredFunctions.RegisteredFunctionsForGroupSpec<typeof import("../../../groups/encodedSecrets.spec.js")["default"]>;

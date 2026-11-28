@@ -3,6 +3,12 @@ import registeredFunctions from "../../confect/_generated/registeredFunctions/gr
 export const jobState = registeredFunctions.jobState;
 export const midChainGive = registeredFunctions.midChainGive;
 export const midChainTake = registeredFunctions.midChainTake;
+export const middleGive = registeredFunctions.middleGive;
+export const middleTake = registeredFunctions.middleTake;
+export const middleToTypeGive = registeredFunctions.middleToTypeGive;
+export const middleToTypeTake = registeredFunctions.middleToTypeTake;
+export const mutualGive = registeredFunctions.mutualGive;
+export const mutualTake = registeredFunctions.mutualTake;
 export const recordGive = registeredFunctions.recordGive;
 export const recordTake = registeredFunctions.recordTake;
 export const releasedGive = registeredFunctions.releasedGive;

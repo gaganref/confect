@@ -179,6 +179,9 @@ layer(Layer.mergeAll(LocalBackend.layer, FetchHttpClient.layer), {
     ["midChain", marker],
     ["wireEnd", marker],
     ["record", { [marker]: "v" }],
+    ["middle", { token: marker }],
+    ["middleToType", { token: marker }],
+    ["mutual", { next: { token: marker } }],
   ] as const)(
     "%s: refuses an extra argument and an unserializable return without the value, and takes a valid call",
     ([name, value]) =>

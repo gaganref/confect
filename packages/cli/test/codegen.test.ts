@@ -2719,6 +2719,7 @@ export const shapes = {
   list: Schema.Array(checked),
   either: Schema.Union([Schema.Finite, checked]),
   released: secret.pipe(Schema.decodeTo(Schema.String, SchemaTransformation.transform({ decode: Redacted.value<string>, encode: (value: string) => Redacted.make(value) }))),
+  middle: Schema.Struct({ token: Schema.String }).pipe(Schema.decodeTo(Schema.Struct({ token: Schema.Redacted(Schema.String) }).pipe(Schema.decodeTo(Schema.Struct({ token: Schema.String }), SchemaTransformation.passthrough({ strict: false }) as never)), SchemaTransformation.passthrough({ strict: false }) as never)),
 };
 `;
 
@@ -2735,6 +2736,7 @@ export default GroupSpec.make()
   .addFunction(FunctionSpec.publicQuery({ name: "list", returns: () => shapes.list }))
   .addFunction(FunctionSpec.publicQuery({ name: "either", returns: () => shapes.either }))
   .addFunction(FunctionSpec.publicMutation({ name: "released", args: () => ({ value: shapes.released }), returns: () => Schema.Null }))
+  .addFunction(FunctionSpec.publicMutation({ name: "middle", args: () => ({ value: shapes.middle }), returns: () => Schema.Null }))
   .addFunction(FunctionSpec.publicQuery({ name: "label", args: () => ({ value: Schema.String.check(Schema.isMinLength(1)) }), returns: () => Schema.String.pipe(Schema.brand("Label")) }));
 `;
 
@@ -2752,8 +2754,9 @@ const optional = FunctionImpl.make(databaseSchema, shapes, "optional", () => Eff
 const list = FunctionImpl.make(databaseSchema, shapes, "list", () => Effect.succeed([]));
 const either = FunctionImpl.make(databaseSchema, shapes, "either", () => Effect.succeed(1));
 const released = FunctionImpl.make(databaseSchema, shapes, "released", () => Effect.succeed(null));
+const middle = FunctionImpl.make(databaseSchema, shapes, "middle", () => Effect.succeed(null));
 const label = FunctionImpl.make(databaseSchema, shapes, "label", () => Effect.succeed("label" as never));
-export default GroupImpl.make(databaseSchema, shapes).pipe(Layer.provide(plain), Layer.provide(checked), Layer.provide(branded), Layer.provide(checkedBranded), Layer.provide(nested), Layer.provide(optional), Layer.provide(list), Layer.provide(either), Layer.provide(released), Layer.provide(label), GroupImpl.finalize);
+export default GroupImpl.make(databaseSchema, shapes).pipe(Layer.provide(plain), Layer.provide(checked), Layer.provide(branded), Layer.provide(checkedBranded), Layer.provide(nested), Layer.provide(optional), Layer.provide(list), Layer.provide(either), Layer.provide(released), Layer.provide(middle), Layer.provide(label), GroupImpl.finalize);
 `;
 
 /**
@@ -3581,6 +3584,7 @@ export default DatabaseSchema.make({ vault, labels });
               "shapes:nested": { args: true },
               "shapes:optional": { args: true },
               "shapes:plain": { args: true },
+              "shapes:middle": { args: true },
               "shapes:released": { args: true },
             },
           });

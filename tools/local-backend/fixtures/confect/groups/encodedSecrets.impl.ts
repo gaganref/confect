@@ -47,6 +47,27 @@ export default GroupImpl.make(databaseSchema, encodedSecrets).pipe(
       // oxlint-disable-next-line effecttsgo/global-date -- A Date is a class instance Convex cannot serialize.
       Effect.succeed({ extra: new Date(0), value }),
     ),
+    make(databaseSchema, encodedSecrets, "middleTake", () =>
+      Effect.succeed(null),
+    ),
+    make(databaseSchema, encodedSecrets, "middleGive", ({ value }) =>
+      // oxlint-disable-next-line effecttsgo/global-date -- A Date is a class instance Convex cannot serialize.
+      Effect.succeed({ extra: new Date(0), value }),
+    ),
+    make(databaseSchema, encodedSecrets, "middleToTypeTake", () =>
+      Effect.succeed(null),
+    ),
+    make(databaseSchema, encodedSecrets, "middleToTypeGive", ({ value }) =>
+      // oxlint-disable-next-line effecttsgo/global-date -- A Date is a class instance Convex cannot serialize.
+      Effect.succeed({ extra: new Date(0), value }),
+    ),
+    make(databaseSchema, encodedSecrets, "mutualTake", () =>
+      Effect.succeed(null),
+    ),
+    make(databaseSchema, encodedSecrets, "mutualGive", ({ value }) =>
+      // oxlint-disable-next-line effecttsgo/global-date -- A Date is a class instance Convex cannot serialize.
+      Effect.succeed({ extra: new Date(0), value }),
+    ),
     make(databaseSchema, encodedSecrets, "scheduleRecordTake", ({ marker }) =>
       Effect.gen(function* () {
         const ctx = yield* MutationCtx;
