@@ -3,6 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import * as Rec from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -326,4 +327,112 @@ describe("SecretSchema.hasSecret on a record key", () => {
       SecretSchema.hasSecret(Schema.Record(Schema.String, Schema.String).ast),
     ).toBe(false);
   });
+});
+
+// A plain wire field the middle link turns into a `Schema.Redacted`, released
+// again by the decoded side: the value is a secret between the two links.
+const throughMiddle = (middle: Schema.Codec<any, any>) =>
+  Schema.Struct({ token: Schema.String }).pipe(
+    Schema.decodeTo(
+      middle.pipe(
+        Schema.decodeTo(
+          Schema.Struct({ token: Schema.String }),
+          SchemaTransformation.passthrough({ strict: false }),
+        ),
+      ),
+      SchemaTransformation.passthrough({ strict: false }),
+    ),
+  );
+interface Mutual {
+  readonly next?: Mutual;
+}
+const mutualA: Schema.Codec<Mutual, any> = Schema.Struct({
+  next: Schema.optionalKey(
+    Schema.suspend((): Schema.Codec<Mutual, any> => mutualB),
+  ),
+});
+const mutualB: Schema.Codec<Mutual, any> = Schema.Struct({
+  token: Schema.Redacted(Schema.String),
+  next: Schema.optionalKey(
+    Schema.suspend((): Schema.Codec<Mutual, any> => mutualA),
+  ),
+}) as never;
+
+describe("SecretSchema.hasSecret on a secret in a middle link", () => {
+  it.each([
+    [
+      "a Schema.Redacted field",
+      throughMiddle(Schema.Struct({ token: Schema.Redacted(Schema.String) })),
+    ],
+    [
+      "toType of a struct holding a secret",
+      throughMiddle(Schema.Struct({ token: secret }).pipe(Schema.toType)),
+    ],
+    [
+      "toType of a mutual recursion whose second schema holds one",
+      throughMiddle(mutualA.pipe(Schema.toType)),
+    ],
+  ])("finds the secret in %s", { timeout: 1000 }, (_, schema) => {
+    expect(SecretSchema.hasSecret(schema.ast)).toBe(true);
+  });
+});
+
+describe("SecretSchema.hasSecret on a large schema", () => {
+  it(
+    "finds none in a 5,000-member union or a 3,500-field struct, within a second",
+    { timeout: 1000 },
+    () => {
+      const union = Schema.Union(
+        Arr.map(Arr.range(1, 5000), (n) =>
+          Schema.Struct({ kind: Schema.Literal(n), label: Schema.String }),
+        ),
+      );
+      const struct = Schema.Struct(
+        Rec.fromEntries(
+          Arr.map(
+            Arr.range(1, 3500),
+            (n) => [`field${n}`, Schema.String] as const,
+          ),
+        ),
+      );
+      expect([
+        SecretSchema.hasSecret(union.ast),
+        SecretSchema.hasSecret(struct.ast),
+      ]).toEqual([false, false]);
+    },
+  );
+
+  it(
+    "finds one in a 5,000-member union whose last member holds a secret",
+    { timeout: 1000 },
+    () => {
+      const union = Schema.Union([
+        ...Arr.map(Arr.range(1, 4999), (n) =>
+          Schema.Struct({ kind: Schema.Literal(n) }),
+        ),
+        Schema.Struct({ kind: Schema.Literal(5000), token: secret }),
+      ]);
+      expect(SecretSchema.hasSecret(union.ast)).toBe(true);
+    },
+  );
+});
+
+describe("SecretSchema.hasSecret on toEncoded of a recursive schema", () => {
+  it(
+    "finds none when the recursion runs through no encoding",
+    { timeout: 1000 },
+    () => {
+      expect(SecretSchema.hasSecret(Schema.toEncoded(Tree).ast)).toBe(false);
+    },
+  );
+
+  it(
+    "finds none when the recursion runs through an encoding, whose copies lead back to the encoded root",
+    { timeout: 1000 },
+    () => {
+      expect(SecretSchema.hasSecret(Schema.toEncoded(recEncKeys).ast)).toBe(
+        false,
+      );
+    },
+  );
 });

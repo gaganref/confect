@@ -13,51 +13,59 @@ export const isSecretNode = (ast: SchemaAST.AST): boolean =>
     "effect/schema/Redacted";
 
 /**
- * The most distinct nodes one walk visits. A schema that reaches more reads as
- * holding a secret, so the walk fails closed. The only schemas known to reach
- * it unfold without ever repeating a node: a recursive schema whose recursion
- * runs through an encoding, then flipped.
+ * The most suspensions one walk unfolds. A schema without a suspension never
+ * reaches it, whatever its size. A recursive schema unfolds each of its
+ * suspensions once, so it reaches the limit only with more than this many
+ * distinct suspensions, and then reads as holding a secret: the walk fails
+ * closed. The schemas known to reach it unfold a fresh suspension on every
+ * level: `Schema.flip` or `Schema.toEncoded` of a recursive schema whose
+ * recursion runs through an encoding.
  */
-const nodeLimit = 10_000;
+const suspendLimit = 1_000;
 
 /**
  * Whether a secret node is reachable from `root`, through structs, records
  * (keys and values), arrays, tuples, unions, the type parameters of a
  * declaration such as `Option`, suspended schemas, and every schema in a node's
  * encoding chain. A secret that an encoding decodes into a plain type, such as
- * `Schema.decodeTo` of a secret into a string, is still a secret on the wire.
+ * `Schema.decodeTo` of a secret into a string, is still a secret on the wire,
+ * and so is a `Schema.Redacted` in the middle of a chain.
  *
- * Reachability does not depend on the path, so each node is visited once, which
- * ends every recursive schema whose nodes repeat. At or below an encoding
- * link's schema, the walk does not descend past a node that is its own
- * `SchemaAST.toType`, beneath which nothing has an encoding. A secret there
- * would be a `Schema.Redacted` with no encoding on the wire side, whose wire
- * form is the `Redacted` value itself, which no function side, route body or
- * stored document can carry. That ends the links Effect derives with
- * `toEncoded`, such as `Schema.encodeKeys`, `Schema.encode` and
- * `Schema.catchEncoding`, which unfold a recursive schema into fresh nodes on
- * every level. The decoded side is walked whole, so a hand-written policy's
- * `Schema.Redacted` field still counts.
+ * Reachability does not depend on the path, so each node is visited once. That
+ * ends every recursive schema whose nodes repeat, including the forms
+ * `SchemaAST.toType` derives, which it memoizes as their own fixed points.
+ *
+ * Effect derives a fresh suspension for each `SchemaAST.toType` and
+ * `SchemaAST.flip` of one, so `Schema.encodeKeys`, `Schema.encode` and
+ * `Schema.catchEncoding`, whose links hold `toEncoded` of the schema they wrap,
+ * unfold a recursive schema into new nodes on every level. The walk skips a
+ * suspension that is `toType` or `toEncoded` of a suspension it has already
+ * visited: those copy the declarations of the visited one, `toType` those of
+ * its decoded side and `toEncoded` those of its last links, so any secret
+ * beneath the copy is reached beneath the original. The order of the walk does
+ * not matter: in the chains those combinators unfold, each level's suspension
+ * is `toEncoded` of the one before, so once the walk has visited one suspension
+ * of a chain, the next is a copy of it.
  */
 const reachesSecret = (root: SchemaAST.AST): boolean => {
-  const visited = {
-    decoded: new Set<SchemaAST.AST>(),
-    linked: new Set<SchemaAST.AST>(),
-  };
+  const visited = new Set<SchemaAST.AST>();
+  const copies = new Set<SchemaAST.AST>();
   // A work list rather than recursion, so a deep schema cannot overflow the
-  // stack before the node limit.
-  const pending: Array<readonly [SchemaAST.AST, keyof typeof visited]> = [
-    [root, "decoded"],
-  ];
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const [ast, side] = next;
+  // stack.
+  const pending: Array<SchemaAST.AST> = [root];
+  let unfolded = 0;
+  for (let ast = pending.pop(); ast !== undefined; ast = pending.pop()) {
     if (isSecretNode(ast)) return true;
-    if (visited[side].has(ast)) continue;
-    visited[side].add(ast);
-    if (visited.decoded.size + visited.linked.size > nodeLimit) return true;
-    if (side === "linked" && SchemaAST.toType(ast) === ast) continue;
-    for (const link of ast.encoding ?? []) pending.push([link.to, "linked"]);
-    for (const child of children(ast)) pending.push([child, side]);
+    if (visited.has(ast) || copies.has(ast)) continue;
+    visited.add(ast);
+    if (ast._tag === "Suspend") {
+      unfolded += 1;
+      if (unfolded > suspendLimit) return true;
+      copies.add(SchemaAST.toType(ast));
+      copies.add(SchemaAST.toEncoded(ast));
+    }
+    pending.push(...Array.map(ast.encoding ?? [], (link) => link.to));
+    pending.push(...children(ast));
   }
   return false;
 };
@@ -94,7 +102,11 @@ const reaches = new WeakMap<SchemaAST.AST, boolean>();
  * this one walk: a Convex function's side, which then registers no Convex
  * validator and is checked by Confect; a route, which then refuses the spec;
  * codegen's secret policy for the test kernel; and the test kernel's artifact
- * redaction.
+ * redaction. It walks a schema without a suspension whole, at any size. It
+ * reads a schema whose walk unfolds more than 1,000 suspensions as holding a
+ * secret: one with more than 1,000 distinct suspensions, or `Schema.flip` of a
+ * recursive schema whose recursion runs through an encoding, which unfolds a
+ * fresh suspension on every level.
  */
 export const hasSecret = (ast: SchemaAST.AST): boolean => {
   let found = reaches.get(ast);
