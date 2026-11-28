@@ -128,9 +128,9 @@ export const redact = (text: string, secrets: ReadonlyArray<string>) => {
  * admin key it was supplied, obtained or sent, and every secret the caller
  * adds. Each boundary that builds an error, a span or a diagnostic from outside
  * text redacts that text against the whole set, so a credential one part of the
- * run handled cannot surface through another. `Convex.providers` uses the set
- * in its context, so a caller that provides one shares it with every boundary.
- * Build one set per run: every run given a set redacts all that set holds.
+ * run handled cannot surface through another. `Convex.providers` takes the
+ * set as its `credentials` option and shares it with every boundary. Make one
+ * set per run: every run given a set redacts all that set holds.
  *
  * @stability unstable
  */
@@ -147,7 +147,13 @@ export class Credentials extends Context.Service<
   }
 >()("@confect/alchemy/internal/Redaction/Credentials") {}
 
-const make = Effect.sync(() => {
+/**
+ * A new, empty set. Pass it to `Convex.providers` as `credentials` to share it
+ * between the providers and the rest of a run.
+ *
+ * @stability unstable
+ */
+export const make = Effect.sync(() => {
   const known = new Set<string>();
   return Credentials.of({
     add: (credential) =>
@@ -157,12 +163,11 @@ const make = Effect.sync(() => {
 });
 
 /**
- * A new, empty set each time it is built. Provide one around `Convex.providers`
- * to share it between the providers and the rest of a run.
+ * The set `Convex.providers` uses when the caller passes none.
  *
- * @stability unstable
+ * @internal
  */
-export const layer = Layer.effect(Credentials, make);
+export const credentialsLayer = Layer.effect(Credentials, make);
 
 /**
  * The set in context, or else a new one, so each public layer still redacts

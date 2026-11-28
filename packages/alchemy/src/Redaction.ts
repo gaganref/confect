@@ -1,1 +1,1 @@
-export { Credentials, layer, redact, redaction } from "./internal/Redaction.js";
+export { Credentials, make, redact, redaction } from "./internal/Redaction.js";

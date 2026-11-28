@@ -1,9 +1,7 @@
 import * as ProviderLayer from "alchemy/Local/ProviderLayer";
 import * as Provider from "alchemy/Provider";
 import type * as Redacted from "effect/Redacted";
-import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Code from "./Code.js";
 import * as CustomDomain from "./CustomDomain.js";
@@ -20,13 +18,6 @@ import * as PushLock from "./internal/PushLock.js";
 import { managementTokenLayer } from "./internal/AuthProvider.js";
 import * as Redaction from "./internal/Redaction.js";
 
-// One module-level set, so graphs without a caller's set share it, as they
-// share every provider built in one memo map.
-const sharedCredentials = Layer.effect(
-  Redaction.Credentials,
-  Redaction.credentials,
-);
-
 export class Providers extends Provider.ProviderCollection<Providers>()(
   "@confect/alchemy/Providers",
 ) {}
@@ -39,36 +30,23 @@ export class Providers extends Provider.ProviderCollection<Providers>()(
  * reaches its deployments and defaults to `DeploymentAccess.grant`; local
  * providers always use the local backend's admin key.
  *
- * Every boundary redacts against one `Redaction.Credentials` set. The layer
- * uses a set the caller provides, so a secret the caller adds to it at any time
- * is redacted too, and the caller's set redacts what the providers handled.
- * With a caller's set, the layer builds its providers apart from any other
- * graph in the same memo map, so each run keeps its own set and login. Without
- * one, graphs built in one memo map share their providers and one set.
+ * Every boundary redacts against one `Redaction.Credentials` set. Pass a set
+ * from `Redaction.make` as `credentials` to share it with the rest of a run: a
+ * secret the caller adds to it is redacted too, and the set redacts what the
+ * providers handled. Without one, the layer makes its own.
+ *
+ * Build one provider graph per memo map. Within one memo map, the first graph
+ * to resolve a provider variant serves it to every later graph, so a later
+ * graph's options, `token`, `access` and `credentials` included, take no
+ * effect for that provider.
  *
  * @stability unstable
  */
-export const providers = (options?: Options) =>
-  Redaction.Credentials.pipe(
-    Effect.serviceOption,
-    Effect.map(
-      Option.match({
-        onNone: () => graph(options).pipe(Layer.provide(sharedCredentials)),
-        onSome: (credentials) =>
-          Layer.fresh(graph(options)).pipe(
-            Layer.provide(Layer.succeed(Redaction.Credentials, credentials)),
-          ),
-      }),
-    ),
-    Layer.unwrap,
-  );
-
-interface Options {
+export const providers = (options?: {
   readonly token?: Redacted.Redacted<string>;
   readonly access?: DeploymentAccess.Access;
-}
-
-const graph = (options?: Options) =>
+  readonly credentials?: Redaction.Credentials["Service"];
+}) =>
   Layer.effect(
     Providers,
     Provider.collection([
@@ -129,4 +107,11 @@ const graph = (options?: Options) =>
     ),
     Layer.provide(CommandRunner.layer),
     Layer.provide(PushLock.layer()),
+    // One credential set for the run, so every boundary redacts what any
+    // other handled.
+    Layer.provide(
+      options?.credentials === undefined
+        ? Redaction.credentialsLayer
+        : Layer.succeed(Redaction.Credentials, options.credentials),
+    ),
   );
