@@ -19,7 +19,7 @@ import * as Loopback from "./Loopback.js";
 import { functionsDirectory } from "./FunctionsDirectory.js";
 import * as MountInit from "./MountInit.js";
 import { PushLock } from "./PushLock.js";
-import * as Redaction from "../Redaction.js";
+import * as Redaction from "./Redaction.js";
 
 export class InvalidDeploymentTarget extends Schema.TaggedError<
   InvalidDeploymentTarget,

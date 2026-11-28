@@ -18,7 +18,7 @@ import * as UsageLimit from "./UsageLimit.js";
 import * as CommandRunner from "./internal/CommandRunner.js";
 import * as PushLock from "./internal/PushLock.js";
 import { managementTokenLayer } from "./internal/AuthProvider.js";
-import * as Redaction from "./Redaction.js";
+import * as Redaction from "./internal/Redaction.js";
 
 // One module-level set, so graphs without a caller's set share it, as they
 // share every provider built in one memo map.

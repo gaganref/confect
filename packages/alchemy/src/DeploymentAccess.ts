@@ -14,7 +14,7 @@ import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { ConvexClient, type ConvexClientError } from "./ConvexClient.js";
 import * as DeploymentName from "./internal/DeploymentName.js";
-import * as Redaction from "./Redaction.js";
+import * as Redaction from "./internal/Redaction.js";
 import {
   adminKey,
   adminKeyAt,

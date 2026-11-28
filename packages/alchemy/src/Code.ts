@@ -20,7 +20,7 @@ import {
   type PrepareCommand,
 } from "./internal/CommandRunner.js";
 import { PushLock } from "./internal/PushLock.js";
-import * as Redaction from "./Redaction.js";
+import * as Redaction from "./internal/Redaction.js";
 
 /**
  * The push takes its deploy key from the run's `DeploymentAccess`, so no key is
