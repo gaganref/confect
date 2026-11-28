@@ -67,6 +67,43 @@ describe("redact", () => {
       "got short back",
     );
   });
+
+  const prefix = "PrefixSecretValue";
+  const extended = "PrefixSecretValue/Extended+Tail";
+  describe.each([
+    ["in the order short, long", [prefix, extended]],
+    ["in the order long, short", [extended, prefix]],
+  ])("with one secret a prefix of another, added %s", (_, secrets) => {
+    it.each([
+      ["as written", extended, "got <REDACTED> back"],
+      [
+        "base64 with padding",
+        "UHJlZml4U2VjcmV0VmFsdWUvRXh0ZW5kZWQrVGFpbA==",
+        "got <REDACTED>== back",
+      ],
+      [
+        "base64url",
+        "UHJlZml4U2VjcmV0VmFsdWUvRXh0ZW5kZWQrVGFpbA",
+        "got <REDACTED> back",
+      ],
+      [
+        "percent-encoded",
+        "PrefixSecretValue%2FExtended%2BTail",
+        "got <REDACTED> back",
+      ],
+    ])("masks all of the longer one %s", (_, shown, expected) => {
+      expect(Redaction.redact(`got ${shown} back`, secrets)).toBe(expected);
+    });
+  });
+
+  it("masks both secrets where the end of one is the start of the next", () => {
+    expect(
+      Redaction.redact("got FirstPartShared0123Tail back", [
+        "FirstPartShared0123",
+        "Shared0123Tail",
+      ]),
+    ).toBe("got <REDACTED> back");
+  });
 });
 
 describe("Credentials", () => {
