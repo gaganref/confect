@@ -1,7 +1,9 @@
 import * as ProviderLayer from "alchemy/Local/ProviderLayer";
 import * as Provider from "alchemy/Provider";
 import type * as Redacted from "effect/Redacted";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Code from "./Code.js";
 import * as CustomDomain from "./CustomDomain.js";
@@ -18,9 +20,9 @@ import * as PushLock from "./internal/PushLock.js";
 import { managementTokenLayer } from "./internal/AuthProvider.js";
 import * as Redaction from "./Redaction.js";
 
-// The caller's set when it provides one, so the run's secrets and the
-// providers' credentials share every boundary; otherwise one of their own.
-const runCredentials = Layer.effect(
+// One module-level set, so graphs without a caller's set share it, as they
+// share every provider built in one memo map.
+const sharedCredentials = Layer.effect(
   Redaction.Credentials,
   Redaction.credentials,
 );
@@ -40,14 +42,33 @@ export class Providers extends Provider.ProviderCollection<Providers>()(
  * Every boundary redacts against one `Redaction.Credentials` set. The layer
  * uses a set the caller provides, so a secret the caller adds to it at any time
  * is redacted too, and the caller's set redacts what the providers handled.
- * Without one, the layer makes its own.
+ * With a caller's set, the layer builds its providers apart from any other
+ * graph in the same memo map, so each run keeps its own set and login. Without
+ * one, graphs built in one memo map share their providers and one set.
  *
  * @stability unstable
  */
-export const providers = (options?: {
+export const providers = (options?: Options) =>
+  Redaction.Credentials.pipe(
+    Effect.serviceOption,
+    Effect.map(
+      Option.match({
+        onNone: () => graph(options).pipe(Layer.provide(sharedCredentials)),
+        onSome: (credentials) =>
+          Layer.fresh(graph(options)).pipe(
+            Layer.provide(Layer.succeed(Redaction.Credentials, credentials)),
+          ),
+      }),
+    ),
+    Layer.unwrap,
+  );
+
+interface Options {
   readonly token?: Redacted.Redacted<string>;
   readonly access?: DeploymentAccess.Access;
-}) =>
+}
+
+const graph = (options?: Options) =>
   Layer.effect(
     Providers,
     Provider.collection([
@@ -108,7 +129,4 @@ export const providers = (options?: {
     ),
     Layer.provide(CommandRunner.layer),
     Layer.provide(PushLock.layer()),
-    // One credential set for the run, so every boundary redacts what any
-    // other handled.
-    Layer.provide(runCredentials),
   );

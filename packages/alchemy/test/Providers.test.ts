@@ -76,7 +76,7 @@ const stackEnvironment = (fetch: typeof globalThis.fetch = denyFetch) =>
       actions: {},
     }),
     FetchHttpClient.layer.pipe(
-      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+      Layer.provideMerge(Layer.succeed(FetchHttpClient.Fetch, fetch)),
     ),
   );
 
