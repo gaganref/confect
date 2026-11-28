@@ -577,6 +577,94 @@ it.live(
   },
 );
 
+it.live("masks the local admin key in the output of a failing prepare", () =>
+  Effect.gen(function* () {
+    const services = yield* Layer.build(stackEnvironment());
+    return yield* Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dotAlchemy = yield* fs.makeTempDirectoryScoped({
+        prefix: "confect-providers-local-key-",
+      });
+      const name = "confect-deployment-0123456789abcdef01234567";
+      const adminKey = `${name}|0a1b2c3d4e5f6789`;
+      const directory = path.join(dotAlchemy, "convex", "test", "test", name);
+      yield* fs.makeDirectory(directory, { recursive: true });
+      const identity = yield* Schema.encodeEffect(
+        Schema.fromJsonString(Schema.Unknown),
+      )({
+        name,
+        version: "precompiled-2026-10-28-cccbade",
+        instanceSecret: "00ff",
+        adminKey,
+        ports: { port: 3300, sitePort: 3301 },
+      });
+      yield* fs.writeFileString(
+        path.join(directory, "identity.json"),
+        identity,
+      );
+      const run = yield* Layer.build(
+        Convex.providers().pipe(
+          Layer.provide(
+            Layer.succeed(AlchemyContext, {
+              dotAlchemy,
+              dev: true,
+              adopt: false,
+            }),
+          ),
+        ),
+      );
+      const codeProvider = (yield* Providers.pipe(
+        Effect.provideContext(run),
+      )).get(Convex.Code.Type);
+      assert(codeProvider !== undefined);
+      const code = yield* providerForMode(codeProvider, "local");
+      assert(code !== undefined);
+      const platform = yield* processEnvironment.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv(),
+        ),
+      );
+      const pushed = yield* code
+        .reconcile({
+          ...lifecycle,
+          news: {
+            deployment: { name, url: "http://127.0.0.1:3300" },
+            cwd: dotAlchemy,
+            prepare: {
+              command: process.execPath,
+              args: ["-e", `console.log("Key ${adminKey}"); process.exit(1);`],
+            },
+          },
+          olds: undefined,
+          output: undefined,
+        })
+        .pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({
+              ...platform,
+              HOME: dotAlchemy,
+              USERPROFILE: dotAlchemy,
+              LOCALAPPDATA: dotAlchemy,
+            }),
+          ),
+          Effect.exit,
+        );
+      assertIs(pushed, Exit.isFailure);
+      expect(Cause.squash(pushed.cause)).toMatchObject({
+        _tag: "CommandError",
+        operation: "prepare",
+        stdout: "Key <REDACTED>\n",
+      });
+      expect(inspect(pushed, { depth: null })).not.toContain(
+        "0a1b2c3d4e5f6789",
+      );
+    }).pipe(Effect.provideContext(services));
+  }).pipe(Effect.scoped),
+);
+
 const Token = Schema.Struct({ token: Schema.RedactedFromValue(Schema.String) });
 let profileNumber = 0;
 const requestHarness = (
