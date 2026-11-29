@@ -226,6 +226,24 @@ layer(Layer.mergeAll(guardBackend, NodeServices.layer, FetchHttpClient.layer), {
     { timeout: 180_000 },
   );
 
+  it.effect.each(["host", "component"] as const)(
+    "refuses a particular %s function after other functions pass analysis",
+    (target) =>
+      refusing(
+        target,
+        '{ version: 2, refuse: "function" }',
+        `the ${target} version query is refused`,
+        (output) =>
+          Effect.gen(function* () {
+            expect(output).toContain(
+              `Push check "function guard" refused the source while Convex analyzed version: the ${target} version query is refused`,
+            );
+            yield* servesFirstVersion;
+          }),
+      ),
+    { timeout: 180_000 },
+  );
+
   it.effect(
     "a refusal in a Node action's analysis refuses the push, naming the check, the function and the declaration",
     () =>

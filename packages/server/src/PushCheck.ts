@@ -3,6 +3,7 @@ import * as Arr from "effect/Array";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import type * as FunctionRegistryItem from "./FunctionRegistryItem.js";
 
 /**
  * A check of the deployed source that runs while Convex analyzes a push, so a
@@ -11,10 +12,11 @@ import * as Schema from "effect/Schema";
  * Convex calls each registered query, mutation and action's `exportArgs` while
  * it analyzes a push, to read the function's argument validator, and never
  * while it serves a call. It calls the HTTP router's `getRoutes` the same way.
- * Every function Confect registers, raw Convex functions in a group included,
- * and every router `HttpRouter.make` builds, runs the checks {@link register}ed
- * for its backend's database schema from those callbacks, and a refusal fails
- * the push. The deployment then keeps serving the last push that succeeded.
+ * Functions registered through a Confect group and routers built by
+ * `HttpRouter.make` run backend-wide checks {@link register}ed for their schema
+ * from those callbacks. Only the functions run {@link makeForFunction} checks. A
+ * refusal fails the push, and the deployment keeps serving the last push that
+ * succeeded.
  *
  * Convex marks `exportArgs` `@internal` (`server/registration.ts` in convex
  * 1.49.0). It is not a supported extension point, so a Convex release could
@@ -31,12 +33,20 @@ export interface PushCheck {
    */
   readonly name: string;
   /**
-   * The check's refusals, each naming the declaration it refuses, or none when
-   * the source passes. It reads only the deployed source, so every evaluation
-   * of one source reaches the same verdict. Convex's message for a refused push
-   * may name no module or function, so a refusal is all an author sees.
+   * The backend-wide refusals, each naming the declaration it refuses, or none
+   * when the source passes. It reads only the deployed source, so every
+   * evaluation of one source reaches the same verdict. Convex's message for a
+   * refused push may name no module or function, so a refusal is all an author
+   * sees.
    */
   readonly check: () => ReadonlyArray<string>;
+  /**
+   * The refusals for the original registry item when Convex analyzes a
+   * function. A check made by {@link makeForFunction} uses this callback.
+   */
+  readonly checkFunction?: (
+    item: FunctionRegistryItem.AnyWithProps,
+  ) => ReadonlyArray<string>;
 }
 
 const TypeId = "~@confect/server/PushCheck";
@@ -50,6 +60,20 @@ export const make = (
   name: string,
   check: () => ReadonlyArray<string>,
 ): PushCheck => ({ [TypeId]: TypeId, name, check });
+
+/**
+ * Make a check that runs when Convex reads the argument validator of a query,
+ * mutation, or action registered through a Confect group whose module imports
+ * the check's registration. The item carries the handler the implementation
+ * registered, before Confect wraps it. Routers and backend-wide {@link verify}
+ * calls skip this callback.
+ *
+ * @stability unstable
+ */
+export const makeForFunction = (
+  name: string,
+  checkFunction: NonNullable<PushCheck["checkFunction"]>,
+): PushCheck => ({ ...make(name, () => []), checkFunction });
 
 /**
  * @stability unstable
@@ -92,9 +116,9 @@ export class PushRefused extends Schema.TaggedError<
 }
 
 /**
- * Run `self` now, apart from any memo: its refusals as a {@link PushRefused}
- * naming `entry`, or nothing when the source passes. A throw from the check
- * propagates.
+ * Run `self`'s backend-wide check now, apart from any memo. Return its refusals
+ * as a {@link PushRefused} naming `entry`, or success when the source passes. A
+ * throw from the check propagates.
  *
  * @stability unstable
  */
@@ -114,7 +138,7 @@ export const verify = (
     : Result.succeed(undefined);
 };
 
-type Checks = ReadonlyArray<Pick<PushCheck, "name" | "check">>;
+type RegisteredCheck = Pick<PushCheck, "name" | "check" | "checkFunction">;
 
 /**
  * The checks registered for each backend, by the very database schema object
@@ -122,9 +146,10 @@ type Checks = ReadonlyArray<Pick<PushCheck, "name" | "check">>;
  * which every loaded copy of `@confect/server` and `@confect/test` shares, so a
  * check registered through one copy reaches entries another copy built. The key
  * names its protocol's version: a `WeakMap` from a schema to an array of
- * objects with a string `name` and a `check` returning the refusals as strings,
- * which `register` appends to. A change that cannot keep that meaning takes a
- * new versioned key.
+ * objects with a string `name` and a `check` returning the backend-wide
+ * refusals, which `register` appends to. Function checks have a separate
+ * callback and an empty backend-wide verdict, so older readers can still run
+ * backend-wide checks.
  *
  * It holds registrations, never verdicts. Its keys are the schemas an
  * evaluation of a module graph builds, so each evaluation registers afresh,
@@ -133,17 +158,17 @@ type Checks = ReadonlyArray<Pick<PushCheck, "name" | "check">>;
  */
 const registryKey = Symbol.for("@confect/server/PushCheck/registry/v1");
 
-type Registry = WeakMap<object, Array<Pick<PushCheck, "name" | "check">>>;
+type Registry = WeakMap<object, Array<RegisteredCheck>>;
 
 const registry = (): Registry =>
   ((globalThis as { [registryKey]?: Registry })[registryKey] ??= new WeakMap());
 
 /**
  * Register `check` for the backend whose database schema is `schema`, the
- * default export of its generated `_generated/schema` module, once. Every
- * function and HTTP router of that backend whose module graph reaches the call
- * runs it in Convex's push analysis. Registering evaluates no schema and runs
- * no check.
+ * default export of its generated `_generated/schema` module, once. A guarded
+ * entry runs the applicable checks in Convex's push analysis if its module
+ * graph reaches the registration. Registering evaluates no schema and runs no
+ * check.
  *
  * Register at the module scope of code every entry of the backend imports, such
  * as a provider its implementations use, since Convex evaluates each entry's
@@ -191,7 +216,7 @@ type Observers = Set<(schema: object) => void>;
  *
  * @stability unstable
  */
-export const registered = (schema: object): Checks =>
+export const registered = (schema: object): ReadonlyArray<RegisteredCheck> =>
   registry().get(schema) ?? [];
 
 /**
@@ -201,24 +226,30 @@ export const registered = (schema: object): Checks =>
  * checks, so this runs a check at most once per check value per loaded copy of
  * this module. Two backends that load one graph share its verdict.
  */
-const verdicts = new WeakMap<
-  Pick<PushCheck, "name" | "check">,
-  ReadonlyArray<string>
->();
+const verdicts = new WeakMap<RegisteredCheck, ReadonlyArray<string>>();
+
+const runBackendCheck = (check: RegisteredCheck): ReadonlyArray<string> => {
+  const saved = verdicts.get(check);
+  if (saved !== undefined) return saved;
+  const refusals = check.check();
+  verdicts.set(check, refusals);
+  return refusals;
+};
 
 /**
- * Run each check registered for `schema` at most once per check, then refuse
- * with the first check's refusals, naming `entry`.
+ * Run checks in registration order and report the first refusal.
  */
-const runOnce = (
+const runChecks = (
   schema: object,
   entry: string,
+  item?: FunctionRegistryItem.AnyWithProps,
 ): Result.Result<void, PushRefused> => {
   for (const self of registered(schema)) {
-    let refusals = verdicts.get(self);
-    if (refusals === undefined) {
-      refusals = self.check();
-      verdicts.set(self, refusals);
+    let refusals: ReadonlyArray<string>;
+    if (self.checkFunction === undefined) refusals = runBackendCheck(self);
+    else {
+      if (item === undefined) continue;
+      refusals = self.checkFunction(item);
     }
     if (Arr.isReadonlyArrayNonEmpty(refusals))
       return Result.fail(
@@ -280,15 +311,24 @@ const isRegistered = (u: unknown): u is Registered =>
   typeof u === "function" &&
   typeof (u as { exportArgs?: unknown }).exportArgs === "function";
 
+type GuardItem =
+  | FunctionRegistryItem.AnyWithProps
+  | (() => FunctionRegistryItem.AnyWithProps | undefined);
+
 /**
  * Give `registered`, a function this library just made, an `exportArgs` that
  * runs the checks registered for `schema` first, then its own.
  *
  * @internal
  */
-export const guardMade = <F>(fn: F, schema: object, entry: string): F => {
+export const guardMade = <F>(
+  fn: F,
+  schema: object,
+  entry: string,
+  item?: GuardItem,
+): F => {
   if (!isRegistered(fn)) return fn;
-  guard(fn, unguardedOf(fn), schema, entry);
+  guard(fn, unguardedOf(fn), schema, entry, item);
   return fn;
 };
 
@@ -312,11 +352,13 @@ const guard = (
   unguarded: () => string,
   schema: object,
   entry: string,
+  item?: GuardItem,
 ): void => {
   Object.defineProperties(target, {
     exportArgs: {
       value: () => {
-        throwRefusal(runOnce(schema, entry));
+        const registryItem = typeof item === "function" ? item() : item;
+        throwRefusal(runChecks(schema, entry, registryItem));
         return unguarded();
       },
       enumerable: true,
@@ -339,7 +381,12 @@ const guard = (
  *
  * @internal
  */
-export const guardCopy = <F>(fn: F, schema: object, entry: string): F => {
+export const guardCopy = <F>(
+  fn: F,
+  schema: object,
+  entry: string,
+  item?: FunctionRegistryItem.ConvexFunctionRegistryItem,
+): F => {
   if (!isRegistered(fn)) return fn;
   const descriptors: Record<PropertyKey, PropertyDescriptor> =
     Object.getOwnPropertyDescriptors(fn);
@@ -351,7 +398,7 @@ export const guardCopy = <F>(fn: F, schema: object, entry: string): F => {
     ),
     Object.getPrototypeOf(fn) as object | null,
   ) as Registered;
-  guard(copy, unguardedOf(fn), schema, entry);
+  guard(copy, unguardedOf(fn), schema, entry, item);
   return copy as F;
 };
 
@@ -373,7 +420,7 @@ export const guardRouter = (
     getRoutes: {
       value: (): ReturnType<ConvexHttpRouter["getRoutes"]> => {
         const routes = getRoutes();
-        const verdict = runOnce(schema, "http");
+        const verdict = runChecks(schema, "http");
         if (Result.isSuccess(verdict)) return routes;
         const refused = [
           "/",

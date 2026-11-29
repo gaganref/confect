@@ -1,3 +1,5 @@
+import type * as FunctionRegistryItem from "@confect/server/FunctionRegistryItem";
+
 /**
  * What a target's `confect/verdict.ts` declares: the version its functions
  * report, and the entry whose push analysis its checks refuse, if any. The
@@ -7,7 +9,13 @@
  */
 export interface Verdict {
   readonly version: number;
-  readonly refuse: "none" | "isolate" | "node" | "router" | "schema";
+  readonly refuse:
+    | "none"
+    | "isolate"
+    | "node"
+    | "router"
+    | "schema"
+    | "function";
 }
 
 // Convex's isolate defines `process` with `env` alone; its Node executor is Node.
@@ -16,9 +24,8 @@ const runtime = (): "isolate" | "node" =>
 
 /**
  * A target's push check logic, made at the module scope of its
- * `confect/guard.ts`: `refusals` answers each registered check, refusing in the
- * runtime or entry `verdict` names, and `runs` counts the checks it ran in this
- * module graph.
+ * `confect/guard.ts`. The verdict selects the refusal and `runs` counts both
+ * kinds of check in this module graph.
  */
 export const make = (target: string, verdict: Verdict) => {
   const runs = { count: 0 };
@@ -34,5 +41,14 @@ export const make = (target: string, verdict: Verdict) => {
         ]
       : [];
   };
-  return { runs, refusals };
+  const functionRefusals = (item: FunctionRegistryItem.AnyWithProps) => {
+    runs.count++;
+    return verdict.refuse === "function" &&
+      item._tag === "Confect" &&
+      item.functionType === "query" &&
+      item.name === "version"
+      ? [`the ${target} version query is refused`]
+      : [];
+  };
+  return { runs, refusals, functionRefusals };
 };

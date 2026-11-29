@@ -36,8 +36,13 @@ export const buildForGroup = <Group extends GroupSpec.AnyWithProps>(
     FunctionRegistryItem.isFunctionRegistryItem,
     (item, path) =>
       Match.value(item).pipe(
-        Match.tag("Convex", ({ handler }) =>
-          PushCheck.guardCopy(handler, databaseSchema, Arr.join(path, ".")),
+        Match.tag("Convex", (raw) =>
+          PushCheck.guardCopy(
+            raw.handler,
+            databaseSchema,
+            Arr.join(path, "."),
+            raw,
+          ),
         ),
         Match.tag("Confect", (confect) =>
           make(
@@ -86,7 +91,7 @@ export const make = (
     ),
     true,
   );
-  return PushCheck.guardMade(registered, databaseSchema, item.name);
+  return PushCheck.guardMade(registered, databaseSchema, item.name, item);
 };
 
 const nodeActionFunction = <
