@@ -167,13 +167,18 @@ writeFileSync("confect/notes.spec.ts", ${quote(Project.spec)});`,
         const beforeOutput = yield* Ref.get(before.output);
         expect(beforeExit, beforeOutput).toBe(0);
         const files = yield* project.generatedFiles;
-        yield* project.write("package.json", '{"type":"module","confect":{}}');
-        const after = yield* project.start("codegen");
-        const afterExit = yield* after.handle.exitCode;
-        const afterOutput = yield* Ref.get(after.output);
-        const afterFiles = yield* project.generatedFiles;
-        expect(afterExit, afterOutput).toBe(0);
-        expect(afterFiles).toEqual(files);
+        for (const confect of [{}, "project metadata"]) {
+          yield* project.write(
+            "package.json",
+            stringify({ type: "module", confect }),
+          );
+          const after = yield* project.start("codegen");
+          const afterExit = yield* after.handle.exitCode;
+          const afterOutput = yield* Ref.get(after.output);
+          const afterFiles = yield* project.generatedFiles;
+          expect(afterExit, afterOutput).toBe(0);
+          expect(afterFiles).toEqual(files);
+        }
       }),
     { timeout: 30000 },
   );

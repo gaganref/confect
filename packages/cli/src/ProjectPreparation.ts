@@ -2,22 +2,18 @@ import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcess
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import { ConvexDirectory } from "./ConvexDirectory.js";
 import { ProjectRoot } from "./ProjectRoot.js";
 
 const packageConfig = Schema.fromJsonString(
-  Schema.Struct({
-    confect: Schema.optionalKey(
-      Schema.Struct({
-        prepare: Schema.optionalKey(
-          Schema.String.check(Schema.isPattern(/\S/)),
-        ),
-      }),
-    ),
-  }),
+  Schema.Struct({ confect: Schema.optionalKey(Schema.Unknown) }),
 );
+const prepareConfig = Schema.Struct({
+  prepare: Schema.String.check(Schema.isPattern(/\S/)),
+});
 
 /**
  * @internal
@@ -50,10 +46,10 @@ export const run = Effect.gen(function* () {
       ),
       Effect.flatMap(Schema.decodeEffect(packageConfig)),
     );
-  const command = confect?.prepare;
-  if (command === undefined) return false;
+  if (!Predicate.hasProperty(confect, "prepare")) return false;
+  const { prepare } = yield* Schema.decodeUnknownEffect(prepareConfig)(confect);
 
-  const code = yield* ChildProcess.make(command, {
+  const code = yield* ChildProcess.make(prepare, {
     cwd,
     shell: true,
     extendEnv: true,
