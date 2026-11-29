@@ -2231,8 +2231,9 @@ cut falls inside leaves no line visible. A stream past 1 MiB never shows its
 first 196,608 characters, where the rest of a credential the limit cut can sit.
 The runner finds the credentials only in a set that `make` from the same copy
 of the package made. It asks any other set, such as a wrapper that forwards to
-one, to redact the whole kept text, and shows the last 8,192 characters of the
-result when the stream is within 1 MiB. For a stream past 1 MiB it shows only
+one, to redact the whole kept text. When the stream is within 1 MiB it shows
+that result whole if it is at most 8,192 characters, so a stream that redaction
+shortens to fit loses nothing, and otherwise its last 8,192 characters. For a stream past 1 MiB it shows only
 `Omitted: the output passed the 1 MiB capture limit, and the credential set
 could not be checked against the cut.`, because the rest of a credential the
 limit cut could show.

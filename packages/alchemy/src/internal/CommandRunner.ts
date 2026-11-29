@@ -232,18 +232,20 @@ const shown = (
     text.length - shownSize,
     overflowed ? Redaction.longestForm : 0,
   );
-  // A token a cut split may be part of an unrecognised key, so it is dropped
-  // whole.
-  const tail = (redacted: string) =>
-    from === 0 && redacted.length <= shownSize
-      ? redacted
-      : Str.replace(/^\S*/, "")(Str.slice(-shownSize)(redacted));
-  // A set the runner cannot see into can only redact the whole text. Within the
-  // limit nothing was cut before that, but past it the rest of a cut credential
-  // would show.
+  // The last `shownSize` characters of `redacted`, which opens at a cut when
+  // `cut`. A token a cut split may be part of an unrecognised key, so it is
+  // dropped whole.
+  const tail = (redacted: string, cut: boolean) =>
+    cut || redacted.length > shownSize
+      ? Str.replace(/^\S*/, "")(Str.slice(-shownSize)(redacted))
+      : redacted;
+  // A set the runner cannot see into can only redact the whole text, which
+  // opens at no cut. Within the limit nothing was cut before that, but past it
+  // the rest of a cut credential would show.
   return Option.match(Redaction.redactFrom(credentials, text, from), {
-    onSome: tail,
-    onNone: () => (overflowed ? omitted : tail(credentials.redact(text))),
+    onSome: (redacted) => tail(redacted, from > 0),
+    onNone: () =>
+      overflowed ? omitted : tail(credentials.redact(text), false),
   });
 };
 
