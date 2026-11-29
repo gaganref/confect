@@ -664,6 +664,10 @@ describe("DeploymentAccess local", () => {
               kind: "local",
               reason: "InvalidKey",
             });
+            expect(Cause.squash(exit.cause)).toHaveProperty(
+              "message",
+              expect.stringContaining("longer than the 64 KiB"),
+            );
           }
         }),
       ),

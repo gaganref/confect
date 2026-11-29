@@ -119,7 +119,9 @@ export class DeploymentAccessRefused extends Schema.TaggedError<
       case "DuplicateDeployment":
         return `Two supplied deploy keys name ${target}. Supply one key for each deployment.`;
       case "InvalidKey":
-        return "The supplied deploy key is not a Convex cloud deploy key such as prod:<deployment>|<secret>.";
+        return this.kind === "local"
+          ? `The admin key of ${target} is longer than the 64 KiB a credential set accepts.`
+          : "The supplied deploy key is not a Convex cloud deploy key such as prod:<deployment>|<secret>.";
       case "KeyUnavailable":
         return "The deploy key could not be read from its configuration.";
       case "NotCloudUrl":
@@ -443,15 +445,10 @@ const localService = Effect.gen(function* () {
   const path = yield* Path.Path;
   const directory = yield* dataDirectories;
   const credentials = yield* Redaction.credentials;
-  const refused = (target: {
-    readonly deploymentName?: string;
-    readonly url?: string;
-  }) =>
-    DeploymentAccessRefused.make({
-      kind: "local",
-      reason: "UnknownDeployment",
-      ...target,
-    });
+  const refused = (
+    target: { readonly deploymentName?: string; readonly url?: string },
+    reason: DeploymentAccessRefused["reason"] = "UnknownDeployment",
+  ) => DeploymentAccessRefused.make({ kind: "local", reason, ...target });
   const provide = <A, E>(
     effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>,
   ) =>
@@ -461,8 +458,13 @@ const localService = Effect.gen(function* () {
     );
   // A key is registered as soon as it is read, so a step that runs before
   // the push, such as `prepare`, cannot print it either.
-  const registered = (key: Redacted.Redacted<string>) =>
-    credentials.add(key).pipe(Effect.orDie, Effect.as(key));
+  const registered =
+    (target: { readonly deploymentName?: string; readonly url?: string }) =>
+    (key: Redacted.Redacted<string>) =>
+      credentials.add(key).pipe(
+        Effect.mapError(() => refused(target, "InvalidKey")),
+        Effect.as(key),
+      );
   return DeploymentAccess.of({
     kind: "local",
     api: (url) =>
@@ -470,14 +472,14 @@ const localService = Effect.gen(function* () {
         Effect.flatMap(
           Option.match({
             onNone: () => Effect.fail(refused({ url })),
-            onSome: registered,
+            onSome: registered({ url }),
           }),
         ),
       ),
     deployKey: ({ name }) =>
       provide(adminKey(name, directory(name))).pipe(
         Effect.mapError(() => refused({ deploymentName: name })),
-        Effect.flatMap(registered),
+        Effect.flatMap(registered({ deploymentName: name })),
       ),
   });
 });
