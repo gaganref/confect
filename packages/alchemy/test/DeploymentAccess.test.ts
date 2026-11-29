@@ -704,6 +704,10 @@ describe("DeploymentAccess grant outcomes", () => {
      * A failed answer to the listing with this index, counting from 0.
      */
     readonly failListing?: (listing: number) => Response | undefined;
+    /**
+     * A failed answer to every delete, which then removes nothing.
+     */
+    readonly failDelete?: Response;
   }
 
   /**
@@ -751,6 +755,7 @@ describe("DeploymentAccess grant outcomes", () => {
           state.rows.push(...(api.adds?.(body.name!, state.creates++) ?? []));
           return Response.json({ deployKey: api.returned });
         case "/v1/deployments/happy-otter-123/delete_deploy_key":
+          if (api.failDelete !== undefined) return api.failDelete;
           state.deleted.push(body.id!);
           state.rows = Array.filter(state.rows, (row) => row.name !== body.id);
           return new Response(null, { status: 200 });
@@ -1171,6 +1176,104 @@ describe("DeploymentAccess grant outcomes", () => {
           spans,
         ])
           expect(text).not.toContain(mintedSecret);
+      }),
+  );
+
+  // The set refuses a credential past 65,536 bytes. A login of exactly that
+  // size is accepted, and the key `dev:happy-otter-123|<login>` is not.
+  const maximumLogin = `project:team-a:project-b|${Str.repeat(65_511)("L")}`;
+  const oversizedMinted = `dev:happy-otter-123|${Str.repeat(65_520)("M")}`;
+  const deleteRequests = (fake: ReturnType<typeof fakeApi>) =>
+    Array.filter(fake.state.requests, (request) =>
+      Str.endsWith("/delete_deploy_key")(request),
+    );
+
+  it.effect(
+    "deletes nothing when create_deploy_key returns the login as a key past 64 KiB",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeApi({
+          returned: `dev:happy-otter-123|${maximumLogin}`,
+          adds: (name) => [attempt(name)],
+        });
+        const { exit } = yield* grantRun(
+          fake,
+          (service) => service.deployKey(deployment),
+          maximumLogin,
+        );
+        expect(deleteRequests(fake)).toEqual([]);
+        expect(fake.state.rows).toHaveLength(1);
+        assertIs(exit, Exit.isFailure);
+        const error = Cause.squash(exit.cause);
+        assertIs(error, Schema.is(ConvexApiError));
+        expect(error).toMatchObject({
+          operation: "createDeployKey",
+          code: "InvalidConfiguration",
+        });
+        expect(error.cause).toBeInstanceOf(Redaction.CredentialTooLong);
+        expect(inspect(exit, { depth: null })).not.toContain(
+          Str.repeat(16)("L"),
+        );
+      }),
+  );
+
+  it.effect(
+    "deletes the distinct key past 64 KiB that create_deploy_key minted",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeApi({
+          returned: oversizedMinted,
+          adds: (name, create) => (create === 0 ? [attempt(name)] : []),
+        });
+        const first = yield* grantRun(fake, (service) =>
+          service.deployKey(deployment),
+        );
+        assertIs(first.exit, Exit.isFailure);
+        const error = Cause.squash(first.exit.cause);
+        assertIs(error, Schema.is(ConvexApiError));
+        expect(error).toMatchObject({
+          operation: "createDeployKey",
+          code: "InvalidResponse",
+        });
+        expect(error.cause).toBeInstanceOf(Redaction.CredentialTooLong);
+        expect(deleteRequests(fake)).toHaveLength(1);
+        expect(fake.state.deleted).toEqual([
+          expect.stringMatching(/^confect-alchemy-access-[0-9a-f]{32}$/),
+        ]);
+        expect(fake.state.rows).toEqual([]);
+        expect(inspect(first.exit, { depth: null })).not.toContain(
+          Str.repeat(16)("M"),
+        );
+      }),
+  );
+
+  it.effect(
+    "names the distinct key past 64 KiB on a retry when its delete failed",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeApi({
+          returned: oversizedMinted,
+          adds: (name) => [attempt(name)],
+          failDelete: new Response(null, { status: 503 }),
+        });
+        const first = yield* grantRun(fake, (service) =>
+          service.deployKey(deployment),
+        );
+        assertIs(first.exit, Exit.isFailure);
+        expect(Cause.squash(first.exit.cause)).toMatchObject({
+          _tag: "ConvexApiError",
+          code: "InvalidResponse",
+        });
+        expect(deleteRequests(fake)).toHaveLength(1);
+        const [left] = Array.map(fake.state.rows, (each) => each.name);
+        const retry = yield* grantRun(fake, (service) =>
+          service.deployKey(deployment),
+        );
+        assertIs(retry.exit, Exit.isFailure);
+        const refused = Cause.squash(retry.exit.cause);
+        assert(Schema.is(DeploymentAccess.DeploymentGrantRefused)(refused));
+        expect(refused.reason).toBe("LeftoverKeys");
+        expect(refused.keyNames).toEqual([left]);
       }),
   );
 });
