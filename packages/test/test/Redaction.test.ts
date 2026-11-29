@@ -2,7 +2,11 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A hand-marked snapshot needs the SHA-256 its header names.
 import { createHash } from "node:crypto";
 import * as Util from "node:util";
-import { processError } from "@vitest/utils/error";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The reporter test reads what a fresh vitest process prints.
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { serializeValue } from "@vitest/utils/serialize";
 import * as FunctionSpec from "@confect/core/FunctionSpec";
 import * as Table from "@confect/core/Table";
 import * as DatabaseSchema from "@confect/server/DatabaseSchema";
@@ -41,6 +45,13 @@ import { pipe } from "effect/Function";
 const UnknownJson = Schema.fromJsonString(Schema.Unknown);
 import * as Json from "../src/internal/Json";
 import { inlineSources } from "./fixtures/inlineSources";
+import {
+  Holder,
+  keeping,
+  leaks,
+  leaksIn,
+  nested,
+} from "./fixtures/failureLeaks";
 
 // Each canary reaches the kernel by one route: a handler argument it never
 // stores, a stored row, a test provider's answer.
@@ -816,7 +827,7 @@ describe("redaction routes", () => {
   );
 
   it.effect(
-    "a failure whose cause is itself, or a two-error cycle, reports marked copies that cycle to each other, and the raw errors stay as they were",
+    "a failure whose cause is itself, or a two-error cycle, is replaced by a plain error that shows no secret, and the raw errors stay as they were",
     () =>
       Effect.sync(() => {
         const secrets = new Redaction.Secrets();
@@ -826,10 +837,12 @@ describe("redaction routes", () => {
         };
         self.cause = self;
         const reported = Redaction.failure(self, secrets) as typeof self;
-        expect(reported).not.toBe(self);
-        expect(reported.message).toBe(`self ${Redaction.marker}`);
-        expect(reported.cause).toBe(reported);
+        expect(Object.getPrototypeOf(reported)).toBe(Error.prototype);
+        expect(reported.message).toContain(`self ${Redaction.marker}`);
+        expect(reported.message).not.toContain(cycleCanary);
+        expect("cause" in reported).toBe(false);
         expect(self.message).toContain(cycleCanary);
+        expect(self.cause).toBe(self);
 
         const outer = new Error("outer") as Error & { cause?: unknown };
         const inner = new Error(`inner ${cycleCanary}`) as Error & {
@@ -837,25 +850,25 @@ describe("redaction routes", () => {
         };
         outer.cause = inner;
         inner.cause = outer;
-        const copy = Redaction.failure(outer, secrets) as typeof outer;
-        const copiedInner = copy.cause as typeof inner;
-        expect(copiedInner).not.toBe(inner);
-        expect(copiedInner.message).toBe(`inner ${Redaction.marker}`);
-        expect(copiedInner.cause).toBe(copy);
+        const replaced = Redaction.failure(outer, secrets) as typeof outer;
+        expect(replaced.message).toContain(`inner ${Redaction.marker}`);
+        expect(replaced.message).not.toContain(cycleCanary);
+        expect("cause" in replaced).toBe(false);
         expect(inner.message).toContain(cycleCanary);
+        expect(outer.cause).toBe(inner);
       }),
   );
 
   it.effect(
-    "a failure through the kernel whose cause is itself reaches its report marked, cause included",
+    "a failure through the kernel whose cause is itself reaches its report as a plain error that shows no secret",
     () =>
       Effect.gen(function* () {
         const reported = (yield* failure(() =>
           backend().mutation(app.throwCycle, { token: cycleCanary }),
         )) as Error & { cause?: Error };
         expect(reported.message).not.toContain(cycleCanary);
-        expect(reported.cause?.message).not.toContain(cycleCanary);
-        expect(reported.cause).toBe(reported);
+        expect(reported.stack).not.toContain(cycleCanary);
+        expect("cause" in reported).toBe(false);
       }),
   );
 
@@ -979,7 +992,7 @@ describe("redaction routes", () => {
   );
 
   it.effect(
-    "a failure copy keeps an array's own properties beside its entries",
+    "a failure's replacement prints an array's own properties beside its entries",
     () =>
       Effect.sync(() => {
         const secrets = new Redaction.Secrets();
@@ -989,14 +1002,11 @@ describe("redaction routes", () => {
           attempt: 3,
         });
         const error = Object.assign(new Error("failed"), { details });
-        const reported = Redaction.failure(error, secrets) as typeof error;
-        expect(reported.details).not.toBe(details);
-        expect([...reported.details]).toEqual([
-          "first",
-          `second ${Redaction.marker}`,
-        ]);
-        expect(reported.details.code).toBe("E42");
-        expect(reported.details.attempt).toBe(3);
+        const reported = Redaction.failure(error, secrets) as Error;
+        expect(reported.message).toContain(`'second ${Redaction.marker}'`);
+        expect(reported.message).toContain("code: 'E42'");
+        expect(reported.message).toContain("attempt: 3");
+        expect(reported.message).not.toContain(cycleCanary);
         expect(details[1]).toContain(cycleCanary);
       }),
   );
@@ -2093,11 +2103,54 @@ describe("redaction through the wire node", () => {
 const causeMarker = "canary-cause-leak-4e8b";
 
 /**
- * Everything a runner prints of a failure: Node's inspector and Effect's own
- * report.
+ * Everything a runner prints of a failure, unlimited: Node's inspector with
+ * hidden properties, Effect's report of it and of each `Cause` on its chain,
+ * `String`, and vitest's serializer. A printer that throws shows its error's
+ * message instead.
  */
-const printedText = (thrown: unknown): string =>
-  `${Util.inspect(thrown, { depth: Infinity })}\n${Cause.pretty(Cause.die(thrown))}`;
+const everyPrinter = (thrown: unknown): string => {
+  const shown = (print: () => string): string => {
+    try {
+      return print();
+    } catch (error) {
+      return error instanceof Error ? error.message : "a printer threw";
+    }
+  };
+  const causes: Array<Cause.Cause<unknown>> = [];
+  const seen = new Set<unknown>();
+  for (
+    let link: unknown = thrown;
+    typeof link === "object" && link !== null && !seen.has(link);
+    link = shown(() => (link as { readonly cause?: unknown }).cause as never)
+  ) {
+    seen.add(link);
+    if (Cause.isCause(link)) causes.push(link);
+  }
+  return Arr.join(
+    [
+      shown(() =>
+        Util.inspect(thrown, {
+          depth: Infinity,
+          maxArrayLength: Infinity,
+          maxStringLength: Infinity,
+          showHidden: true,
+        }),
+      ),
+      shown(() => Cause.pretty(Cause.die(thrown))),
+      ...Arr.map(causes, (cause) => shown(() => Cause.pretty(cause))),
+      shown(() => String(thrown)),
+      shown(() => {
+        const serialized: unknown = serializeValue(thrown);
+        try {
+          return Json.stringify(serialized as never);
+        } catch {
+          return Util.inspect(serialized, { depth: Infinity });
+        }
+      }),
+    ],
+    "\n",
+  );
+};
 
 const revealModules = {
   "_generated/server.ts": () => Promise.resolve({}),
@@ -2119,13 +2172,44 @@ const revealModules = {
   },
 };
 
-class Holder {
-  constructor(readonly held: string) {}
-}
+/**
+ * What vitest's own reporter prints when each failure `failureLeaks.ts` lists
+ * is thrown from a test, `raw` or through the kit's redaction.
+ */
+const reported = (mode: "raw" | "scrubbed"): string => {
+  const root = fileURLToPath(new URL("fixtures/reporter", import.meta.url));
+  const vitest = fileURLToPath(
+    new URL(
+      "vitest.mjs",
+      pathToFileURL(
+        createRequire(import.meta.url).resolve("vitest/package.json"),
+      ),
+    ),
+  );
+  const env = Rec.filter(
+    process.env,
+    (_, key) => !pipe(key, Str.startsWith("VITEST")),
+  );
+  const run = spawnSync(
+    process.execPath,
+    [vitest, "run", "--root", root, "--config", `${root}/vitest.config.ts`],
+    {
+      env: {
+        ...env,
+        CONFECT_REPORTED_FAILURE: mode,
+        NO_COLOR: "1",
+        FORCE_COLOR: "0",
+      },
+      encoding: "utf8",
+      maxBuffer: 1 << 26,
+    },
+  );
+  return `${run.stdout}${run.stderr}`;
+};
 
-describe("redaction of a failure's values it cannot copy", () => {
+describe("redaction of a failure", () => {
   it.effect(
-    "scrubs the Cause a Confect function's defect carries as its error's cause",
+    "replaces the failure a Confect function's defect throws through the kernel by a plain error that shows no secret",
     () =>
       Effect.gen(function* () {
         const t = convexTest({
@@ -2154,450 +2238,173 @@ describe("redaction of a failure's values it cannot copy", () => {
             { token: causeMarker },
           ),
         );
-        const text = printedText(refused);
-        expect(text).toContain("Unexpected contact: [redacted]");
-        expect(text).not.toContain(causeMarker);
+        expect(Object.getPrototypeOf(refused)).toBe(Error.prototype);
+        expect(everyPrinter(refused)).toContain(
+          "Unexpected contact: [redacted]",
+        );
+        expect(everyPrinter(refused)).not.toContain(causeMarker);
       }),
   );
 
-  const kept = () => {
-    const secrets = new Redaction.Secrets();
-    secrets.keep(causeMarker);
-    return secrets;
-  };
-
-  it.each([
-    [
-      "an Effect Cause",
-      () =>
-        new Error("refused", {
-          cause: Cause.die(new Error(`Unexpected contact: ${causeMarker}`)),
-        }),
-    ],
-    [
-      "a nested cause chain ending in a class instance",
-      () =>
-        new Error("outer", {
-          cause: new Error("middle", { cause: new Holder(causeMarker) }),
-        }),
-    ],
-    [
-      "an AggregateError member",
-      () => new AggregateError([new Holder(causeMarker)], "many refused"),
-    ],
-    [
-      "a class instance as the cause",
-      () => new Error("refused", { cause: new Holder(causeMarker) }),
-    ],
-    [
-      "a Map",
-      () => new Error("refused", { cause: new Map([["token", causeMarker]]) }),
-    ],
-    ["a Set", () => new Error("refused", { cause: new Set([causeMarker]) })],
-  ] as const)(
-    "scrubs %s and leaves the caller's error as it was",
-    (_, thrown) => {
-      const original = thrown();
-      const before = printedText(original);
-      const scrubbed = Redaction.failure(original, kept());
-      expect(printedText(scrubbed)).not.toContain(causeMarker);
-      expect(printedText(original)).toBe(before);
-      expect(before).toContain(causeMarker);
+  it.each(leaks)(
+    "replaces $name by a plain error carrying the $outcome, which no printer shows the secret in, and leaves the caller's failure as it was",
+    (leak) => {
+      expect(leaksIn(everyPrinter(leak.thrown()), leak)).toBe(true);
+      const thrown = leak.thrown();
+      const before = Util.inspect(thrown, { showHidden: true, depth: 4 });
+      let scrubbed: unknown;
+      expect(() => {
+        scrubbed = Redaction.failure(thrown, keeping(leak.secret));
+      }).not.toThrow();
+      expect(leaksIn(everyPrinter(scrubbed), leak)).toBe(false);
+      expect(
+        (scrubbed as Error).message === Redaction.marker ? "marker" : "text",
+      ).toBe(leak.outcome);
+      expect(Object.getPrototypeOf(scrubbed)).toBe(Error.prototype);
+      expect(new Set(Reflect.ownKeys(scrubbed as Error))).toEqual(
+        new Set(["message", "name", "stack"]),
+      );
+      expect(Util.inspect(thrown, { showHidden: true, depth: 4 })).toBe(before);
     },
   );
 
-  it("replaces a value whose inspector throws by the marker", () => {
-    class Unprintable {
-      [Util.inspect.custom](): string {
-        throw new Error("cannot print");
-      }
+  it("prints no secret of any listed failure through vitest's own reporter, which prints each one raw", () => {
+    const raw = reported("raw");
+    const scrubbed = reported("scrubbed");
+    expect(scrubbed).toContain(`Tests  ${leaks.length} failed`);
+    for (const leak of leaks) {
+      expect({ leak: leak.name, raw: leaksIn(raw, leak) }).toEqual({
+        leak: leak.name,
+        raw: leak.reporter,
+      });
+      expect({ leak: leak.name, scrubbed: leaksIn(scrubbed, leak) }).toEqual({
+        leak: leak.name,
+        scrubbed: false,
+      });
     }
-    const scrubbed = Redaction.failure(
-      new Error("refused", { cause: new Unprintable() }),
-      kept(),
-    ) as { readonly cause?: unknown };
-    expect(scrubbed.cause).toBe(Redaction.marker);
+  }, 60_000);
+
+  it("names the replacement after the failure and carries the inspector's text with the secret replaced", () => {
+    class Refusal extends Schema.TaggedError<
+      Refusal,
+      { readonly brand: unique symbol }
+    >()("Refusal", { token: Schema.String }) {}
+    const thrown = Refusal.make({ token: causeMarker });
+    const scrubbed = Redaction.failure(thrown, keeping(causeMarker)) as Error;
+    expect(scrubbed).not.toBeInstanceOf(Refusal);
+    expect(scrubbed.name).toBe(thrown.name);
+    expect(scrubbed.message).toBe(scrubbed.stack);
+    expect(scrubbed.message).toContain("token: '[redacted]'");
+    expect("cause" in scrubbed).toBe(false);
   });
 
-  it("returns a report that holds no kept secret as it was, and keeps a value it cannot copy that holds none", () => {
-    const plainCause = new Map([["note", "plain"]]);
-    const plain = new Error("refused plainly", { cause: plainCause });
-    expect(Redaction.failure(plain, kept())).toBe(plain);
-    const mixed = Redaction.failure(
-      new Error(`refused ${causeMarker}`, { cause: plainCause }),
-      kept(),
-    ) as Error & { readonly cause?: unknown };
-    expect(mixed.message).toBe("refused [redacted]");
-    expect(mixed.cause).toBe(plainCause);
-  });
-});
-
-/**
- * What vitest's reporter is handed of a failure, its fields serialized.
- */
-const vitestText = (thrown: unknown): string =>
-  Json.stringify(processError(thrown) as never);
-
-/**
- * Every printer a failure reaches: Node's inspector, Effect's report and
- * vitest's.
- */
-const everyPrinter = (thrown: unknown): string =>
-  `${printedText(thrown)}\n${Util.inspect(thrown, { depth: Infinity, showHidden: true })}\n${vitestText(thrown)}`;
-
-class Bag {
-  constructor(readonly items: ReadonlyArray<unknown>) {}
-}
-
-class Pair {
-  constructor(
-    readonly left: unknown,
-    readonly right: unknown,
-  ) {}
-}
-
-class Vault {
-  readonly #token: string;
-  constructor(token: string) {
-    this.#token = token;
-  }
-  get token(): string {
-    return this.#token;
-  }
-}
-
-class Exported {
-  readonly #token: string;
-  constructor(token: string) {
-    this.#token = token;
-  }
-  toJSON(): unknown {
-    return { token: this.#token };
-  }
-}
-
-class Spoken {
-  readonly #token: string;
-  constructor(token: string) {
-    this.#token = token;
-  }
-  toString(): string {
-    return this.#token;
-  }
-}
-
-class Hidden {
-  constructor(token: string) {
-    Object.defineProperty(this, Symbol("token"), {
-      value: token,
-      enumerable: false,
+  it("returns a failure no printer shows a secret in as it was, though its text holds what a cut prints", () => {
+    const thrown = new Error("refused [Object] [Array] [Holder]", {
+      cause: new Holder({ items: [new Holder("plain")] }),
     });
-  }
-  describe(): string {
-    return "a hidden token";
-  }
-}
-
-describe("redaction of a failure's values within the printers' limits", () => {
-  const kept = () => {
-    const secrets = new Redaction.Secrets();
-    secrets.keep(causeMarker);
-    return secrets;
-  };
-  const scrubbedCause = (cause: unknown) =>
-    (
-      Redaction.failure(new Error("refused", { cause }), kept()) as {
-        readonly cause?: unknown;
-      }
-    ).cause;
+    expect(Redaction.failure(thrown, keeping(causeMarker))).toBe(thrown);
+  });
 
   it.each([
+    ["nested past the depth limit", () => nested(12, causeMarker)],
     [
-      "an array whose 101st entry is the secret",
-      () => new Bag([...Arr.replicate("plain", 100), causeMarker]),
+      "a string past the length limit",
+      () => new Holder(`${pipe("x", Str.repeat(100_001))}${causeMarker}`),
     ],
     [
-      "a string past 10,000 characters that ends in the secret",
-      () => new Holder(`${pipe("x", Str.repeat(10_001))}${causeMarker}`),
-    ],
-    ["a getter that reads a private field", () => new Vault(causeMarker)],
-    ["a toJSON that reads a private field", () => new Exported(causeMarker)],
-    ["a toString that reads a private field", () => new Spoken(causeMarker)],
-    ["a non-enumerable symbol-keyed field", () => new Hidden(causeMarker)],
-  ] as const)(
-    "scrubs a cause holding %s, which every printer then shows without the secret",
-    (_, cause) => {
-      const original = new Error("refused", { cause: cause() });
-      const scrubbed = Redaction.failure(original, kept());
-      expect(everyPrinter(scrubbed)).not.toContain(causeMarker);
-      expect(everyPrinter(original)).toContain(causeMarker);
-    },
-  );
-
-  it.each([
-    [
-      "a Set whose 101st entry is the secret",
-      () =>
-        new Set([
-          ...Arr.map(Arr.range(1, 100), (n) => `plain-${n}`),
-          causeMarker,
-        ]),
-    ],
-    [
-      "a Map value past 10,000 characters that ends in the secret",
-      () =>
-        new Map([["token", `${pipe("x", Str.repeat(10_001))}${causeMarker}`]]),
+      "an array past the entry limit",
+      () => [...Arr.replicate("plain", 1_001), causeMarker],
     ],
   ] as const)(
-    "replaces a cause holding %s, past Node's default limits, so no inspector shows it",
+    "replaces a failure whose printed text a limit cuts, %s, by the marker",
     (_, cause) => {
       const scrubbed = Redaction.failure(
         new Error("refused", { cause: cause() }),
-        kept(),
-      );
-      expect(
-        Util.inspect(scrubbed, {
-          depth: Infinity,
-          maxArrayLength: Infinity,
-          maxStringLength: Infinity,
-          showHidden: true,
-        }),
-      ).not.toContain(causeMarker);
+        keeping(causeMarker),
+      ) as Error;
+      expect(scrubbed.message).toBe(Redaction.marker);
+      expect(scrubbed.stack).toBe(Redaction.marker);
     },
   );
 
-  it("marks a cause nested past the depth limit whole", () => {
-    let nested: unknown = new Holder(causeMarker);
-    for (let level = 0; level < 12; level += 1)
-      nested = new Holder(nested as never);
-    expect(scrubbedCause(nested)).toBe(Redaction.marker);
-  });
-
-  it(
-    "marks a binary graph shared down twenty levels whole, within a second",
-    { timeout: 1000 },
-    () => {
-      let shared: unknown = new Holder(causeMarker);
-      for (let level = 0; level < 20; level += 1)
-        shared = new Pair(shared, shared);
-      expect(scrubbedCause(shared)).toBe(Redaction.marker);
-    },
-  );
-
-  it(
-    "marks a cause holding a five-million-entry typed array whole, within a second",
-    { timeout: 1000 },
-    () => {
-      const scrubbed = Redaction.failure(
-        new Error(`refused ${causeMarker}`, {
-          cause: new Bag([new Uint8Array(5_000_000)]),
-        }),
-        kept(),
-      ) as { readonly cause?: unknown };
-      expect(scrubbed.cause).toBe(Redaction.marker);
-    },
-  );
-});
-
-class OwnGetter {
-  constructor(token: string) {
-    Object.defineProperty(this, "token", {
-      get: () => token,
-      enumerable: true,
-    });
-  }
-  describe(): string {
-    return "an own getter";
-  }
-}
-
-/**
- * An error whose prototype reads its message from a getter, as `DOMException`
- * reads its message from an internal slot.
- */
-const loudError = (token: string): Error => {
-  const error = new Error();
-  Object.setPrototypeOf(
-    error,
-    Object.create(Error.prototype, {
-      name: { value: "LoudError" },
-      message: { get: () => token },
-    }) as object,
-  );
-  return error;
-};
-
-describe("redaction of a failure's harder shapes", () => {
-  const keep = (...texts: ReadonlyArray<string>) => {
-    const secrets = new Redaction.Secrets();
-    for (const text of texts) secrets.keep(text);
-    return secrets;
-  };
-  const neverPrinted = (
-    thrown: unknown,
-    secrets: Redaction.Secrets,
-    texts: ReadonlyArray<string>,
-  ) => {
-    let scrubbed: unknown;
-    expect(() => {
-      scrubbed = Redaction.failure(thrown, secrets);
-    }).not.toThrow();
-    const printed = everyPrinter(scrubbed);
-    for (const text of texts) expect(printed).not.toContain(text);
-    return scrubbed;
-  };
-
-  it.each([
-    ["a newline", `${causeMarker}\nline`],
-    ["quotes and a backtick", `${causeMarker}'"\``],
-    ["a backslash", `${causeMarker}\\path`],
-  ] as const)(
-    "scrubs a secret holding %s as the inspector escapes it",
-    (_, secret) => {
-      const escaped = pipe(Util.inspect(secret), Str.slice(1, -1));
-      neverPrinted(
-        new Error("refused", { cause: new Holder(secret) }),
-        keep(secret),
-        [secret, escaped],
-      );
-    },
-  );
-
-  it("scrubs a long multi-line secret the inspector would split at its default line width", () => {
-    const secret = `${causeMarker}\n${pipe("x", Str.repeat(120))}`;
-    neverPrinted(
-      new Error("refused", { cause: new Holder(secret) }),
-      keep(secret),
-      [causeMarker],
-    );
-  });
-
-  it("scrubs a class instance with an own getter that returns the secret", () => {
-    neverPrinted(
-      new Error("refused", { cause: new OwnGetter(causeMarker) }),
-      keep(causeMarker),
-      [causeMarker],
-    );
+  it("replaces a failure by the marker when the inspector's escapes stack on a form of a secret", () => {
+    const secret = `${causeMarker}"\n`;
+    const scrubbed = Redaction.failure(
+      new Error(Json.stringify({ token: secret })),
+      keeping(secret),
+    ) as Error;
+    expect(scrubbed.message).toBe(Redaction.marker);
   });
 
   it.each([
-    ["thrown bare", () => loudError(causeMarker)],
+    ["thrown bare", () => Proxy.revocable({}, {})],
     [
       "as a cause",
-      () => new Error("refused", { cause: loudError(causeMarker) }),
-    ],
-  ] as const)(
-    "scrubs an error whose prototype message getter returns the secret, %s",
-    (_, thrown) => {
-      const scrubbed = neverPrinted(thrown(), keep(causeMarker), [causeMarker]);
-      expect(String(scrubbed)).not.toContain(causeMarker);
-    },
-  );
-
-  it.each([
-    [
-      "a plain object",
-      () => ({
-        get boom(): never {
-          throw new Error("cannot read");
-        },
-      }),
-    ],
-    [
-      "an error",
-      () =>
-        Object.defineProperty(new Error("refused"), "boom", {
-          get: () => {
-            throw new Error("cannot read");
-          },
-        }),
-    ],
-    [
-      "an array",
-      () =>
-        Object.defineProperty(["plain"], "boom", {
-          get: () => {
-            throw new Error("cannot read");
-          },
-        }),
-    ],
-    [
-      "a revoked proxy",
       () => {
-        const { proxy, revoke } = Proxy.revocable({}, {});
-        revoke();
-        return proxy;
+        const revocable = Proxy.revocable({}, {});
+        return {
+          proxy: new Error("refused", { cause: revocable.proxy }),
+          revoke: revocable.revoke,
+        };
       },
     ],
   ] as const)(
-    "replaces %s it cannot read by the marker, as a cause and thrown bare, and throws nothing",
-    (_, value) => {
-      const asCause = neverPrinted(
-        new Error("refused", { cause: value() }),
-        keep(causeMarker),
-        [],
-      ) as { readonly cause?: unknown };
-      expect(asCause.cause).toBe(Redaction.marker);
-      expect(neverPrinted(value(), keep(causeMarker), [])).toBe(
-        Redaction.marker,
-      );
+    "replaces a failure holding a revoked proxy, %s, by the marker and throws nothing",
+    (_, make) => {
+      const { proxy, revoke } = make();
+      revoke();
+      let scrubbed: unknown;
+      expect(() => {
+        scrubbed = Redaction.failure(proxy, keeping(causeMarker));
+      }).not.toThrow();
+      expect((scrubbed as Error).message).toBe(Redaction.marker);
     },
   );
 
-  it.each([
-    ["a Buffer", () => Buffer.from(causeMarker)],
-    ["a Uint8Array", () => new TextEncoder().encode(causeMarker)],
-  ] as const)(
-    "replaces %s holding the secret's bytes by the marker, as a cause and thrown bare",
-    (_, bytes) => {
-      const asCause = neverPrinted(
-        new Error("refused", { cause: bytes() }),
-        keep(causeMarker),
-        [causeMarker],
-      ) as { readonly cause?: unknown };
-      expect(asCause.cause).toBe(Redaction.marker);
-      expect(neverPrinted(bytes(), keep(causeMarker), [causeMarker])).toBe(
-        Redaction.marker,
-      );
-    },
-  );
-
-  it.each([
-    ["a string key", () => ({ [causeMarker]: "plain" })],
-    ["a symbol key's description", () => ({ [Symbol(causeMarker)]: "plain" })],
-    ["a symbol value's description", () => ({ held: Symbol(causeMarker) })],
-  ] as const)("replaces a value holding the secret in %s", (_, value) => {
-    neverPrinted(new Error("refused", { cause: value() }), keep(causeMarker), [
-      causeMarker,
-    ]);
-    neverPrinted(value(), keep(causeMarker), [causeMarker]);
+  it("scrubs a thrown string as text and keeps it a string", () => {
+    expect(
+      Redaction.failure(`refused ${causeMarker}`, keeping(causeMarker)),
+    ).toBe(`refused ${Redaction.marker}`);
   });
 
   it.each([
-    ["a WeakMap entry", () => new WeakMap([[{}, causeMarker]])],
     [
-      "a plain object's custom inspector",
-      () => ({ [Util.inspect.custom]: () => causeMarker }),
+      "a binary graph shared down twenty levels",
+      () => {
+        let shared: unknown = causeMarker;
+        for (let level = 0; level < 20; level++)
+          shared = { left: shared, right: shared };
+        return shared;
+      },
     ],
     [
-      "an error's custom inspector",
-      () =>
-        Object.assign(new Error("refused"), {
-          [Util.inspect.custom]: () => causeMarker,
-        }),
+      "a five-million-entry typed array",
+      () => new Holder(new Uint8Array(5_000_000)),
     ],
-    [
-      "a DOMException",
-      () => new DOMException(`refused ${causeMarker}`, "AbortError"),
-    ],
-  ] as const)("scrubs %s, and the scrubbed report prints", (_, value) => {
-    const scrubbed = neverPrinted(
-      new Error("refused", { cause: value() }),
-      keep(causeMarker),
-      [causeMarker],
-    );
-    expect(() =>
-      String((scrubbed as { readonly cause?: unknown }).cause),
-    ).not.toThrow();
+  ] as const)(
+    "replaces a failure holding %s by the marker within a second",
+    (_, cause) => {
+      const thrown = new Error("refused", { cause: cause() });
+      const started = performance.now();
+      const scrubbed = Redaction.failure(thrown, keeping(causeMarker)) as Error;
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(scrubbed.message).toBe(Redaction.marker);
+    },
+  );
+
+  it("returns a large Cause holding no secret as it was, within ten milliseconds a call", () => {
+    const thrown = new Error("refused", {
+      cause: Arr.reduce(
+        Arr.range(1, 40),
+        Cause.die(new Error("reason 0")) as Cause.Cause<unknown>,
+        (cause, reason) =>
+          Cause.combine(cause, Cause.die(new Error(`reason ${reason}`))),
+      ),
+    });
+    const secrets = keeping(causeMarker);
+    const started = performance.now();
+    for (let run = 0; run < 100; run++)
+      expect(Redaction.failure(thrown, secrets)).toBe(thrown);
+    expect((performance.now() - started) / 100).toBeLessThan(10);
   });
 });
