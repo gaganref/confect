@@ -2704,6 +2704,16 @@ change is a test. Upstream: unrecorded; no linked proposal verified.
 
 ## CLI generation and recovery
 
+### Prepare application source before codegen
+
+Set `confect.prepare` in the project's `package.json` to run a shell command
+before source discovery. This lets scripts produce ordinary Confect source
+for one-shot codegen, each dev regeneration, and deployments that run codegen
+before a push. A command failure stops generation and retains its output.
+Component builds skip the application command.
+
+Changeset: `project-prepare-command.md`, for `@confect/cli`. Upstream: no proposal submitted.
+
 ### Directory order
 
 Codegen's output no longer depends on the order Node lists a directory in. Node's

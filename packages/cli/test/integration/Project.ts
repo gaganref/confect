@@ -205,6 +205,7 @@ export const make = Effect.gen(function* () {
     command: "dev" | "codegen",
     args: ReadonlyArray<string> = [],
     env: Readonly<Record<string, string | undefined>> = {},
+    cwd = root,
   ) {
     const spawner = yield* ChildProcessSpawner;
     const handle = yield* spawner.spawn(
@@ -215,7 +216,7 @@ export const make = Effect.gen(function* () {
           command,
           ...args,
         ],
-        { cwd: root, extendEnv: true, env: { ...env, NO_COLOR: "1" } },
+        { cwd, extendEnv: true, env: { ...env, NO_COLOR: "1" } },
       ),
     );
     const output = yield* Ref.make("");

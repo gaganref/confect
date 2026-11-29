@@ -65,6 +65,7 @@ import {
   logWarn,
 } from "../log.js";
 import { ProjectRoot } from "../ProjectRoot.js";
+import * as ProjectPreparation from "../ProjectPreparation.js";
 import { preserveComponentOutput } from "../Rollback.js";
 import { assemblyNodesFromLeaves } from "../SpecAssemblyNode.js";
 import * as ManifestSections from "../ManifestSections.js";
@@ -332,7 +333,10 @@ export const generateWithSnapshot = runCodegen.pipe(
 export const makeCodegenHandler = (
   duringRestore?: Effect.Effect<void, never, Scope.Scope>,
 ) =>
-  preserveComponentOutput(generateWithSnapshot, duringRestore).pipe(
+  ProjectPreparation.run.pipe(
+    Effect.andThen(
+      preserveComponentOutput(generateWithSnapshot, duringRestore),
+    ),
     Effect.tap(() => touchConvexSchema),
     Effect.map(({ functionPaths }) => ({ functionPaths })),
   );

@@ -126,6 +126,57 @@ const generating = (digest: string | undefined, contents?: string) =>
   });
 
 describe("Code", () => {
+  it.live(
+    "runs project preparation once before deployment codegen checks source files",
+    () =>
+      Effect.gen(function* () {
+        const services = yield* Layer.build(
+          runnerLayer.pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(NodeServices.layer, Redaction.credentialsLayer),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const runner = yield* CommandRunner;
+          const cwd = yield* fs.makeTempDirectoryScoped();
+          const cli = path.join(cwd, "node_modules", "@confect");
+          yield* fs.makeDirectory(cli, { recursive: true });
+          yield* fs.makeDirectory(path.join(cwd, "confect"));
+          yield* fs.makeDirectory(path.join(cwd, "convex"));
+          yield* fs.symlink(
+            path.resolve(import.meta.dirname, "../../cli"),
+            path.join(cli, "cli"),
+          );
+          yield* fs.writeFileString(
+            path.join(cwd, "package.json"),
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* fs.writeFileString(
+            path.join(cwd, "prepare.cjs"),
+            `const fs = require("node:fs");
+fs.appendFileSync("prepare.log", process.env.CONFECT_DEPLOYMENT_KIND);
+fs.writeFileSync("confect/schema.ts", "export default {};");`,
+          );
+          const result = yield* deploy({ ...props, cwd }).pipe(
+            Effect.provide([
+              unlocked,
+              Layer.mock(CommandRunner, { prepare: runner.prepare }),
+            ]),
+            Effect.result,
+          );
+          const log = yield* fs.readFileString(path.join(cwd, "prepare.log"));
+          expect(log).toBe("cloud");
+          assertIs(result, Result.isFailure);
+          expect(result.failure).toBeInstanceOf(CommandError);
+          expect(result.failure.message).toContain("schema.ts");
+        }).pipe(Effect.provideContext(services));
+      }).pipe(Effect.scoped),
+    { timeout: 30000 },
+  );
+
   it.effect.each(["functions", "nested/functions"])(
     "names the health file read from %s and both remedies",
     (functions) =>

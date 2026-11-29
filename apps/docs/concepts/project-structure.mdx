@@ -53,6 +53,26 @@ description: "Understand the structure of a Confect project."
   <Tree.Folder name="convex" />
 </Tree>
 
+## Prepare application source before codegen
+
+Set `confect.prepare` in the application's `package.json` to run a command that writes source files such as tables, spec and impl pairs, or `confect/app.ts`.
+
+```json
+{
+  "confect": {
+    "prepare": "node scripts/prepare-confect.mjs"
+  }
+}
+```
+
+The value is a shell command string containing at least one non-whitespace character. Confect runs it from the directory containing that `package.json`, with the CLI's environment and closed stdin. Put any arguments in the command string. Confect passes no additional arguments.
+
+The command runs once, before source discovery, for each `confect codegen` run and each regeneration in `confect dev`. This includes deployments that run `confect codegen` before the push. In dev, an edit that only validates implementations skips preparation. Write source files only when their contents change, since edits can trigger another regeneration.
+
+Confect forwards both output streams. A failure stops the current generation. In dev, the watcher stays active for the next edit.
+
+`--component-dir` skips application preparation so generating a component cannot run the enclosing application's command. If you omit `confect.prepare`, Confect follows its usual generation path and produces the same files.
+
 ## `confect/`
 
 ### `_generated/`

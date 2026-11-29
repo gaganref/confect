@@ -40,6 +40,7 @@ import {
   logSuccess,
 } from "../log.js";
 import { ProjectRoot } from "../ProjectRoot.js";
+import * as ProjectPreparation from "../ProjectPreparation.js";
 import { preserveComponentOutput } from "../Rollback.js";
 import {
   generateAuthConfig,
@@ -265,20 +266,38 @@ const syncLoop = Effect.fnUntraced(function* (
 
       if (!SyncState.isDirty(taken)) return;
 
+      const dirty = {
+        ...taken,
+        optional: yield* Ref.updateAndGet(
+          optionalPendingRef,
+          HashSet.union(taken.optional),
+        ),
+      };
       const declared = yield* isDeclared;
-      const pending = SyncState.forBackend(
-        {
-          ...taken,
-          optional: yield* Ref.updateAndGet(
-            optionalPendingRef,
-            HashSet.union(taken.optional),
-          ),
-        },
-        {
-          declared,
-          component: (yield* ConvexDirectory.target).kind === "component",
-        },
-      );
+      const component = (yield* ConvexDirectory.target).kind === "component";
+      const planned = SyncState.forBackend(dirty, { declared, component });
+      const generates =
+        !SyncState.Operation.$is("Validate")(SyncState.plan(phase, planned)) ||
+        !HashSet.isEmpty(planned.optional);
+      const prepared = yield* generates
+        ? ProjectPreparation.run.pipe(
+            Effect.mapError((error) =>
+              Evaluation.EvaluationError.make({ diagnostic: error.message }),
+            ),
+            Evaluation.catchAndLog,
+          )
+        : Effect.succeedSome(false);
+      if (Option.isNone(prepared)) {
+        yield* Ref.set(phaseRef, SyncState.Phase.NeedsFullSync());
+        return;
+      }
+      // The command can add or remove declarations outside the changed paths.
+      const pending = prepared.value
+        ? SyncState.forBackend(SyncState.full(dirty), {
+            declared: yield* isDeclared,
+            component,
+          })
+        : planned;
       const optional = pending.optional;
       const operation = SyncState.plan(phase, pending);
       yield* Effect.logDebug("Planned development sync").pipe(
