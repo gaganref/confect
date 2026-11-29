@@ -1698,6 +1698,20 @@ const wireCases: ReadonlyArray<{
     plain: [],
   },
   {
+    form: "a plain wire through a passthrough into a mismatched decoded secret struct",
+    field: Schema.Struct({ x: Schema.String, y: Schema.String }).pipe(
+      Schema.decodeTo(
+        Schema.Struct({
+          token: Schema.Redacted(Schema.String),
+          y: Schema.String,
+        }),
+        SchemaTransformation.passthrough({ strict: false }) as never,
+      ),
+    ),
+    value: (c) => ({ x: `${c}-x`, y: `${c}-y` }),
+    plain: [],
+  },
+  {
     form: "a plain wire field moved into a decoded Schema.Redacted",
     field: Schema.Struct({ x: Schema.String, y: Schema.String }).pipe(
       Schema.decodeTo(
@@ -1925,6 +1939,44 @@ describe("redaction through the wire node", () => {
     );
     expect(secrets.searchable()).toContain("canary-wire-tree-token-4b8e");
     expect(secrets.searchable()).not.toContain("plain-meta-key");
+  });
+
+  it("reads a passthrough value whole, and throws nothing, when Effect's getContextOwner is absent or keeps the encoding", () => {
+    const encoded = Schema.Struct({ token: Secret, label: Schema.String });
+    const shapes = [
+      encoded.pipe(
+        Schema.encode({
+          decode: SchemaGetter.passthrough(),
+          encode: SchemaGetter.passthrough(),
+        }),
+      ),
+      encoded.pipe(
+        Schema.decode({
+          decode: SchemaGetter.passthrough(),
+          encode: SchemaGetter.passthrough(),
+        }),
+      ),
+    ];
+    const marks = () =>
+      Arr.map(shapes, (field) =>
+        Redaction.mark(
+          { value: { token: "canary-wire-owner-9d3e", label } },
+          [{ at: [], shape: Schema.Struct({ value: field }).ast }],
+          new Redaction.Secrets(),
+        ),
+      );
+    const kept = (marked: ReturnType<typeof marks>) =>
+      Arr.map(marked, (m) => pipe(Json.stringify(m), Str.includes(label)));
+    const real = Redaction.contextOwner.read;
+    expect(kept(marks())).toEqual([true, true]);
+    try {
+      for (const stub of [undefined, (shape: unknown) => shape]) {
+        Redaction.contextOwner.read = stub;
+        expect(kept(marks())).toEqual([false, false]);
+      }
+    } finally {
+      Redaction.contextOwner.read = real;
+    }
   });
 
   it("keeps an option's null unmarked", () => {

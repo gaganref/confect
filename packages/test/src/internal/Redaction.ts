@@ -117,15 +117,28 @@ const isPassthrough = (t: SchemaAST.Link["transformation"]): boolean =>
   t.encode === SchemaGetter.passthrough();
 
 /**
- * The node `shape` describes without its encoding, which Effect keeps for each
- * node it copies to add one. Effect 4.1.4 marks the function internal, so it is
- * read from the module rather than imported by name.
+ * Effect's `SchemaAST.getContextOwner`, which effect 4.1.4 marks internal, so
+ * it is read from the module as optional rather than imported by name. Tests
+ * replace `read` to check that a missing one fails closed.
  */
-const bodyOf: <A extends Shape>(shape: A) => A = (
-  SchemaAST as unknown as {
-    readonly getContextOwner: <A extends Shape>(shape: A) => A;
-  }
-).getContextOwner;
+export const contextOwner: { read: unknown } = {
+  read: (SchemaAST as unknown as { readonly getContextOwner?: unknown })
+    .getContextOwner,
+};
+
+/**
+ * The node `shape` describes without its encoding, which Effect keeps for each
+ * node it copies to add one, or `undefined` when `contextOwner` is no function
+ * or answers a node that still has an encoding, so the value is read whole.
+ */
+const bodyOf = (shape: Shape): Shape | undefined => {
+  const read = contextOwner.read;
+  if (typeof read !== "function") return undefined;
+  const body: unknown = read(shape);
+  return SchemaAST.isAST(body) && body.encoding === undefined
+    ? body
+    : undefined;
+};
 
 /**
  * The representation id Effect sets on a declaration it builds, as
@@ -161,8 +174,10 @@ const isClass = (shape: Shape, link: SchemaAST.Link): boolean =>
  */
 const keepsSecretPlaces = (shape: Shape, link: SchemaAST.Link): boolean => {
   const wire = link.to;
-  if (isPassthrough(link.transformation))
-    return bodyOf(shape) === SchemaAST.toType(wire);
+  if (isPassthrough(link.transformation)) {
+    const body = bodyOf(shape);
+    return body !== undefined && body === SchemaAST.toType(wire);
+  }
   if (shape._tag !== "Declaration" || shape.typeParameters.length !== 1)
     return false;
   if (isClass(shape, link)) return shape.typeParameters[0] === wire;
@@ -204,12 +219,15 @@ const reading = (shape: Shape): "decoded" | "whole" | Shape | undefined => {
   const earlier = Arr.some(links.slice(0, -1), (l) => hasSecret(l.to));
   const wire = hasSecret(link.to);
   const decoded = Arr.some(decodedChildren(shape), hasSecret);
-  if (!earlier && !wire && decoded)
+  if (!earlier && !wire && decoded) {
+    const body = bodyOf(shape);
     return links.length === 1 &&
       isPassthrough(link.transformation) &&
-      link.to === SchemaAST.toEncoded(bodyOf(shape))
+      body !== undefined &&
+      link.to === SchemaAST.toEncoded(body)
       ? "decoded"
       : "whole";
+  }
   if (!earlier && wire && !decoded) return link.to;
   if (links.length === 1 && wire && keepsSecretPlaces(shape, link))
     return link.to;
@@ -364,8 +382,10 @@ const fits = (
  * representation id and the `Schema.Class` annotations, so a forged one walks
  * the wire node where the transformation may move a value; it marks whole a
  * value whose transformation it cannot name, where a narrower mark would be
- * sound; and it keeps as text the leaves of a value it marks whole, but not the
- * keys of a composite secret such as `Schema.RedactedFromValue` of a record.
+ * sound; it keeps as text the leaves of a value it marks whole, but not the
+ * keys of a composite secret such as `Schema.RedactedFromValue` of a record;
+ * and it reads Effect's internal `getContextOwner`, so without it, or if it
+ * keeps the encoding, a value behind a passthrough is read whole.
  */
 const walk = (
   shape: SchemaAST.AST,
