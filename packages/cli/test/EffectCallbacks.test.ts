@@ -19,7 +19,12 @@ import type {
   ProjectRootNotFoundError,
 } from "@confect/cli/ProjectRoot";
 import * as TableModule from "@confect/cli/TableModule";
+import type { generateWithSnapshot } from "@confect/cli/confect/codegen";
 import { codegenHandler } from "@confect/cli/confect/codegen";
+import type {
+  InvalidPackageJsonError,
+  PrepareCommandFailed,
+} from "@confect/cli/ProjectPreparation";
 import { dev } from "@confect/cli/confect/dev";
 import type { OperationError } from "@confect/cli/Watcher";
 import { generateFunctions, writeGroups } from "@confect/cli/FunctionModule";
@@ -78,8 +83,11 @@ it("preserves actual workflow inputs and inferred result, error, and service typ
       {
         functionPaths: FunctionPaths.FunctionPaths;
       },
-      | CodegenError.CodegenError
-      | GroupPath.GroupModulePathIsNotATypeScriptFileError
+      | Effect.Error<typeof generateWithSnapshot>
+      | CodegenError.RemoveBusyError
+      | InvalidPackageJsonError
+      | PrepareCommandFailed
+      | Schema.SchemaError
       | PlatformError,
       GenerationServices | ProjectRoot
     >

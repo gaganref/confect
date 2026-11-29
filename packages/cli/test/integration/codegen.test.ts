@@ -1,11 +1,12 @@
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as vm from "node:vm";
 import * as esbuild from "esbuild";
-import { quote } from "@confect/cli/Json";
+import { quote, stringify } from "@confect/cli/Json";
 import { stripVTControlCharacters } from "node:util";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, expect, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -29,6 +30,272 @@ import * as Record from "effect/Record";
 afterEach(() => vi.unstubAllEnvs());
 
 layer(NodeServices.layer)("built confect codegen", (it) => {
+  it.effect(
+    "reports the missing Confect directory before running preparation",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* Project.make;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const source = path.join(project.root, "confect");
+        yield* fs.remove(source, { recursive: true });
+        yield* project.write(
+          "package.json",
+          '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+        );
+        yield* project.write(
+          "prepare.cjs",
+          'require("node:fs").mkdirSync("confect");',
+        );
+        const generated = yield* project.start("codegen");
+        const exit = yield* generated.handle.exitCode;
+        const output = yield* Ref.get(generated.output);
+        const exists = yield* fs.exists(source);
+        expect(exit).not.toBe(0);
+        expect(output).toContain("Could not find Confect directory");
+        expect(exists).toBe(false);
+      }),
+    { timeout: 30000 },
+  );
+
+  it.effect.skipIf(process.platform === "win32")(
+    "cancels a prepare command that ignores SIGTERM",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* Project.make;
+        yield* project.write(
+          "package.json",
+          '{"type":"module","confect":{"prepare":"exec node prepare.cjs"}}',
+        );
+        yield* project.write(
+          "prepare.cjs",
+          `process.on("SIGTERM", () => console.log("ignoring SIGTERM"));
+console.log("ready for cancellation " + process.pid);
+setInterval(() => {}, 1000);`,
+        );
+        const generated = yield* project.start("codegen");
+        yield* generated.waitFor("ready for cancellation");
+        const output = yield* Ref.get(generated.output);
+        const pid = Number(
+          pipe(
+            output,
+            Str.match(/ready for cancellation (\d+)/),
+            Option.getOrUndefined,
+          )?.[1],
+        );
+        expect(pid).toBeGreaterThan(0);
+        const exit = yield* Effect.sync(() =>
+          process.kill(generated.handle.pid, "SIGINT"),
+        ).pipe(
+          Effect.andThen(generated.handle.exitCode),
+          Effect.timeoutOption("5 seconds"),
+        );
+        if (Option.isNone(exit)) process.kill(pid, "SIGKILL");
+        const final = yield* Ref.get(generated.output);
+        expect(final).toContain("ignoring SIGTERM");
+        expect(exit._tag).toBe("Some");
+      }).pipe(Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())),
+    { timeout: 30000 },
+  );
+
+  it.effect(
+    "prepares sources once before codegen discovers them",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* Project.make;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* fs.remove(path.join(project.root, "confect", "notes.spec.ts"));
+        yield* project.write(
+          "package.json",
+          stringify({
+            type: "module",
+            confect: { prepare: 'node prepare.cjs "two words"' },
+          }),
+        );
+        yield* project.write(
+          "prepare.cjs",
+          `const { appendFileSync, writeFileSync } = require("node:fs");
+appendFileSync("prepare.log", JSON.stringify([process.cwd(), process.argv.slice(2), process.env.PREPARE_TEST]) + "\\n");
+writeFileSync("confect/notes.spec.ts", ${quote(Project.spec)});`,
+        );
+        const generated = yield* project.start(
+          "codegen",
+          [],
+          { PREPARE_TEST: "from-parent" },
+          path.join(project.root, "confect"),
+        );
+        const exit = yield* generated.handle.exitCode;
+        const output = yield* Ref.get(generated.output);
+        expect(exit, output).toBe(0);
+        const registered = yield* fs.exists(
+          path.join(project.root, "convex", "notes.ts"),
+        );
+        const log = yield* fs.readFileString(
+          path.join(project.root, "prepare.log"),
+        );
+        expect(registered).toBe(true);
+        expect(log).toBe(
+          stringify([project.root, ["two words"], "from-parent"]) + "\n",
+        );
+      }),
+    { timeout: 30000 },
+  );
+
+  it.effect(
+    "shows both streams of a failed prepare and stops before generation",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* Project.make;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* project.write(
+          "package.json",
+          '{"type":"module","confect":{"prepare":"node fail.cjs"}}',
+        );
+        yield* project.write(
+          "fail.cjs",
+          'console.log("prepare stdout"); console.error("prepare stderr"); process.exitCode = 7;',
+        );
+        const generated = yield* project.start("codegen");
+        const exit = yield* generated.handle.exitCode;
+        expect(exit).not.toBe(0);
+        const output = yield* Ref.get(generated.output);
+        expect(output).toContain("prepare stdout");
+        expect(output).toContain("prepare stderr");
+        expect(output).toContain("exited with status 7");
+        const generatedExists = yield* fs.exists(
+          path.join(project.root, "confect", "_generated"),
+        );
+        expect(generatedExists).toBe(false);
+      }),
+    { timeout: 30000 },
+  );
+
+  it.effect(
+    "rejects a prepare value that is not a nonblank shell command",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* Project.make;
+        for (const prepare of [["node", "prepare.cjs"], " \t"]) {
+          yield* project.write(
+            "package.json",
+            stringify({ type: "module", confect: { prepare } }),
+          );
+          const generated = yield* project.start("codegen");
+          const exit = yield* generated.handle.exitCode;
+          const output = yield* Ref.get(generated.output);
+          expect(exit, output).not.toBe(0);
+          expect(output).toContain("prepare");
+        }
+      }),
+    { timeout: 30000 },
+  );
+
+  it.effect(
+    "names the malformed package.json and explains the parse failure",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* Project.make;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* project.write("package.json", '{"confect":');
+        const generated = yield* project.start("codegen");
+        const exit = yield* generated.handle.exitCode;
+        const output = yield* Ref.get(generated.output);
+        expect(exit, output).not.toBe(0);
+        expect(output).toContain(
+          `Failed to parse ${path.join(project.root, "package.json")}`,
+        );
+        expect(output).toContain("Expected a valid JSON string");
+        const generatedExists = yield* fs.exists(
+          path.join(project.root, "confect", "_generated"),
+        );
+        expect(generatedExists).toBe(false);
+      }),
+    { timeout: 30000 },
+  );
+
+  it.effect(
+    "skips the project prepare command for a component build",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* Project.make;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* project.write(
+          "package.json",
+          '{"name":"prepare-test","type":"module","confect":{"prepare":"node unexpected.cjs"}}',
+        );
+        yield* project.write(
+          "unexpected.cjs",
+          'require("node:fs").writeFileSync("prepare.log", "ran"); process.exitCode = 1;',
+        );
+        yield* project.write(
+          "convex/convex.config.ts",
+          'import { defineComponent } from "convex/server"; export default defineComponent("notes");',
+        );
+        const generated = yield* project.start("codegen", [
+          "--component-dir",
+          "convex",
+        ]);
+        const exit = yield* generated.handle.exitCode;
+        const output = yield* Ref.get(generated.output);
+        const ranPrepare = yield* fs.exists(
+          path.join(project.root, "prepare.log"),
+        );
+        expect(exit, output).toBe(0);
+        expect(ranPrepare).toBe(false);
+      }),
+    { timeout: 30000 },
+  );
+
+  it.effect(
+    "generates byte-identical files with prepare omitted or set to a no-op",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const project = yield* Project.make;
+        yield* Project.writeAuthz(project.root, {
+          component: false,
+          node: false,
+          check: "() => []",
+        });
+        const generate = Effect.gen(function* () {
+          const generated = yield* project.start("codegen", [
+            "--deployment-kind",
+            "local",
+          ]);
+          const exit = yield* generated.handle.exitCode;
+          const output = yield* Ref.get(generated.output);
+          expect(exit, output).toBe(0);
+          const files = yield* project.generatedPaths;
+          const contents = yield* Effect.forEach(files, (file) =>
+            fs
+              .readFile(path.join(project.root, file))
+              .pipe(Effect.map((bytes) => [file, bytes] as const)),
+          );
+          return Record.fromEntries(contents);
+        });
+        const omitted = yield* generate;
+        const convex = path.join(project.root, "convex");
+        yield* fs.remove(convex, { recursive: true });
+        yield* fs.makeDirectory(convex);
+        yield* fs.remove(path.join(project.root, "confect", "_generated"), {
+          recursive: true,
+        });
+        yield* project.write(
+          "package.json",
+          '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+        );
+        yield* project.write("prepare.cjs", "");
+        const prepared = yield* generate;
+        expect(prepared).toEqual(omitted);
+      }),
+    { timeout: 30000 },
+  );
+
   it.effect(
     "checks previous sections, removes only a failed section manifest and drops undeclared sections",
     () =>

@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import { quote } from "@confect/cli/Json";
 import * as Project from "./Project";
 
 const success = "Generated files are up-to-date";
@@ -15,6 +16,138 @@ const success = "Generated files are up-to-date";
 layer(NodeServices.layer, { excludeTestServices: true })(
   "built confect dev",
   (it) => {
+    it.effect(
+      "generates prepared source and a different spec saved during preparation in one sync",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { appendFileSync, existsSync, writeFileSync } = require("node:fs");
+appendFileSync("prepare.log", "ran\\n");
+console.log("waiting for spec save");
+const timer = setInterval(() => {
+  if (!existsSync("spec-saved")) return;
+  clearInterval(timer);
+  writeFileSync("confect/prepared.spec.ts", ${quote(Project.spec)});
+  writeFileSync("confect/prepared.impl.ts", ${quote(pipe(Project.impl, Str.replace('"./notes.spec"', '"./prepared.spec"')))});
+}, 10);`,
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor("waiting for spec save");
+          yield* project.write(
+            "confect/notes.spec.ts",
+            pipe(Project.spec, Str.replace('name: "list"', 'name: "saved"')),
+          );
+          yield* project.write(
+            "confect/notes.impl.ts",
+            pipe(Project.impl, Str.replace('"list"', '"saved"')),
+          );
+          yield* project.write("spec-saved", "");
+          yield* watching.waitFor(success);
+          yield* Effect.sleep("1 second");
+          const runs = yield* fs.readFileString(
+            path.join(project.root, "prepare.log"),
+          );
+          expect(runs).toBe("ran\n");
+          const files = yield* project.generatedFiles;
+          expect(files[path.join("convex", "prepared.ts")]).toContain(
+            "export const list",
+          );
+          expect(files[path.join("convex", "notes.ts")]).toContain(
+            "export const saved",
+          );
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "settles when preparation rewrites identical bytes in a watched section input",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* Project.writeAuthz(project.root, {
+            component: false,
+            node: false,
+            check: "() => []",
+          });
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
+appendFileSync("prepare.log", "ran\\n");
+const input = "confect/permissions/direct.ts";
+writeFileSync(input, readFileSync(input));`,
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(success);
+          const input = "confect/permissions/direct.ts";
+          const original = yield* fs.readFileString(
+            path.join(project.root, input),
+          );
+          yield* project.write(input, `${original}\n// saved\n`);
+          yield* watching.waitFor(success);
+          yield* Effect.sleep("1 second");
+          const runs = yield* fs.readFileString(
+            path.join(project.root, "prepare.log"),
+          );
+          expect(runs).toBe("ran\nran\n");
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "prepares once on startup and on each generation after a spec edit",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { appendFileSync, readFileSync } = require("node:fs");
+const revision = readFileSync("confect/notes.spec.ts", "utf8").match(/revision: [0-9]+/)[0];
+appendFileSync("prepare.log", revision + "\\n");`,
+          );
+          const log = path.join(project.root, "prepare.log");
+          yield* project.write(
+            "confect/notes.spec.ts",
+            `${Project.spec}// revision: 0\n`,
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(success);
+          const initialRuns = yield* fs.readFileString(log);
+          expect(initialRuns).toBe("revision: 0\n");
+          let expectedRuns = initialRuns;
+          for (const revision of [1, 2]) {
+            yield* project.write(
+              "confect/notes.spec.ts",
+              `${Project.spec}// revision: ${revision}\n`,
+            );
+            yield* watching.waitFor(success);
+            expectedRuns += `revision: ${revision}\n`;
+            const runs = yield* fs.readFileString(log);
+            expect(runs).toBe(expectedRuns);
+          }
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
     it.effect(
       "stabilizes a newly discovered external helper without another edit",
       () =>

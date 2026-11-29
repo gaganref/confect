@@ -2737,6 +2737,32 @@ change is a test. Upstream: unrecorded; no linked proposal verified.
 
 ## CLI generation and recovery
 
+### Prepare application source before codegen
+
+Set `confect.prepare` in the project's `package.json` to run a shell command
+before source discovery. This lets scripts produce ordinary Confect source
+for one-shot codegen, each dev regeneration, and deployments that run codegen
+before a push. Confect uses `/bin/sh` on POSIX and `cmd.exe` by default on
+Windows. Invoke a script for portability. A failure stops generation and
+retains the command's output. Create `confect/` before running Confect.
+
+In dev, changes that trigger generation run full codegen. Confect watches
+entry points and their bundled imports, manifest section inputs under
+`confect/`, and TypeScript file additions and removals under `confect/`
+outside `_generated/`. An unwatched input's edits do not rerun the command.
+An event that would trigger generation queues an extra run if it arrives
+after Confect takes the pending changes for the current generation, even if
+the bytes match. A command that keeps rewriting a watched input, including
+one that writes different bytes every time, can loop if each run queues a late
+event. Write only when the content changes and keep output stable for the
+same inputs.
+
+On POSIX, cancellation gives the command up to one second after `SIGTERM`
+before escalating to `SIGKILL`. On Windows, cancellation forcefully ends
+the process tree immediately. Component builds skip the application command.
+
+Changeset: `project-prepare-command.md`, for `@confect/cli`. Upstream: no proposal submitted.
+
 ### Directory order
 
 Codegen's output no longer depends on the order Node lists a directory in. Node's

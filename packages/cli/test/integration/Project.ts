@@ -205,6 +205,7 @@ export const make = Effect.gen(function* () {
     command: "dev" | "codegen",
     args: ReadonlyArray<string> = [],
     env: Readonly<Record<string, string | undefined>> = {},
+    cwd = root,
   ) {
     const spawner = yield* ChildProcessSpawner;
     const handle = yield* spawner.spawn(
@@ -215,7 +216,7 @@ export const make = Effect.gen(function* () {
           command,
           ...args,
         ],
-        { cwd: root, extendEnv: true, env: { ...env, NO_COLOR: "1" } },
+        { cwd, extendEnv: true, env: { ...env, NO_COLOR: "1" } },
       ),
     );
     const output = yield* Ref.make("");
@@ -245,23 +246,28 @@ export const make = Effect.gen(function* () {
       );
     return { handle, output, waitFor };
   });
-  const generatedFiles = Effect.gen(function* () {
+  const generatedPaths = Effect.gen(function* () {
     const files = yield* Effect.forEach(
       ["confect/_generated", "convex"],
       (directory) =>
-        fs.readDirectory(path.join(root, directory), { recursive: true }).pipe(
-          Effect.map((entries) =>
-            Arr.map(
-              Arr.filter(entries, (entry) => pipe(entry, Str.endsWith(".ts"))),
-              (entry) => path.join(directory, entry),
-            ),
-          ),
-        ),
+        fs
+          .readDirectory(path.join(root, directory), { recursive: true })
+          .pipe(Effect.map(Arr.map((entry) => path.join(directory, entry)))),
     );
-    const actual = yield* Effect.forEach(files.flat(), (file) =>
+    return yield* Effect.filter(files.flat(), (file) =>
       fs
-        .readFileString(path.join(root, file))
-        .pipe(Effect.map((contents) => [file, contents] as const)),
+        .stat(path.join(root, file))
+        .pipe(Effect.map(({ type }) => type === "File")),
+    );
+  });
+  const generatedFiles = Effect.gen(function* () {
+    const files = yield* generatedPaths;
+    const actual = yield* Effect.forEach(
+      Arr.filter(files, Str.endsWith(".ts")),
+      (file) =>
+        fs
+          .readFileString(path.join(root, file))
+          .pipe(Effect.map((contents) => [file, contents] as const)),
     );
     return Rec.fromEntries(actual);
   });
@@ -275,7 +281,7 @@ export const make = Effect.gen(function* () {
         get: Effect.succeed(path.join(root, "convex")),
       }),
     );
-  return { root, write, start, generatedFiles, provide };
+  return { root, write, start, generatedPaths, generatedFiles, provide };
 });
 
 /**

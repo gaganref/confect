@@ -40,6 +40,7 @@ import {
   logSuccess,
 } from "../log.js";
 import { ProjectRoot } from "../ProjectRoot.js";
+import * as ProjectPreparation from "../ProjectPreparation.js";
 import { preserveComponentOutput } from "../Rollback.js";
 import {
   generateAuthConfig,
@@ -265,26 +266,54 @@ const syncLoop = Effect.fnUntraced(function* (
 
       if (!SyncState.isDirty(taken)) return;
 
+      const dirty = {
+        ...taken,
+        optional: yield* Ref.updateAndGet(
+          optionalPendingRef,
+          HashSet.union(taken.optional),
+        ),
+      };
       const declared = yield* isDeclared;
-      const pending = SyncState.forBackend(
-        {
-          ...taken,
+      const component = (yield* ConvexDirectory.target).kind === "component";
+      const planned = SyncState.forBackend(dirty, { declared, component });
+      const initialOperation = SyncState.plan(phase, planned);
+      const generates =
+        !SyncState.Operation.$is("Validate")(initialOperation) ||
+        !HashSet.isEmpty(planned.optional);
+      const prepared = yield* generates
+        ? ProjectPreparation.run.pipe(
+            Effect.mapError((error) =>
+              Evaluation.EvaluationError.make({ diagnostic: error.message }),
+            ),
+            Evaluation.catchAndLog,
+          )
+        : Effect.succeedSome(false);
+      if (Option.isNone(prepared)) {
+        yield* Ref.set(phaseRef, SyncState.Phase.NeedsFullSync());
+        return;
+      }
+      let optional = planned.optional;
+      if (prepared.value) {
+        const changes = yield* watcher.collectPreparationChanges;
+        const changesWithOptional = {
+          ...changes,
           optional: yield* Ref.updateAndGet(
             optionalPendingRef,
-            HashSet.union(taken.optional),
+            HashSet.union(changes.optional),
           ),
-        },
-        {
-          declared,
-          component: (yield* ConvexDirectory.target).kind === "component",
-        },
-      );
-      const optional = pending.optional;
-      const operation = SyncState.plan(phase, pending);
+        };
+        optional = SyncState.forBackend(changesWithOptional, {
+          declared: yield* isDeclared,
+          component,
+        }).optional;
+      }
+      const operation = prepared.value
+        ? SyncState.Operation.Generate()
+        : initialOperation;
       yield* Effect.logDebug("Planned development sync").pipe(
         Effect.annotateLogs({
           phase: phase._tag,
-          work: pending.work._tag,
+          work: prepared.value ? "Full" : planned.work._tag,
           operation: operation._tag,
         }),
       );
