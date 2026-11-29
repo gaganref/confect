@@ -2228,8 +2228,10 @@ limit.
 Three redaction gaps close for every caller. `redact` masks the whole of
 overlapping matches, so a secret that starts with another leaves no suffix
 visible. A secret with an unpaired surrogate is masked as written and no longer
-makes every later `redact` call throw. The local providers add the admin key to
-the set when they read it, so a failed `prepare` that prints it shows it masked.
+makes every later `redact` call throw. The local `DeploymentAccess` adds the
+admin key to the set when it obtains the key for a request or a push, and a push
+obtains it before `prepare` runs, so a failed `prepare` that prints it shows it
+masked.
 
 Changeset: `alchemy-public-redaction.md`.
 Upstream: not planned; the Alchemy providers are fork-only.
