@@ -7,7 +7,13 @@
  */
 export interface Verdict {
   readonly version: number;
-  readonly refuse: "none" | "isolate" | "node" | "router" | "schema";
+  readonly refuse:
+    | "none"
+    | "isolate"
+    | "node"
+    | "router"
+    | "schema"
+    | "function";
 }
 
 // Convex's isolate defines `process` with `env` alone; its Node executor is Node.

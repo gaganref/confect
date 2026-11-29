@@ -83,12 +83,16 @@ const confectNames = [
  */
 const isolateBackend = () => {
   const schema = DatabaseSchema.make({});
+  const handlers = Rec.fromEntries(
+    Arr.map(
+      confectNames,
+      (name) => [name, () => Effect.succeed(name)] as const,
+    ),
+  );
   const layer = GroupImpl.make(schema, isolateGroup).pipe(
     Layer.provide(
       Arr.map(confectNames, (name) =>
-        FunctionImpl.make(schema, isolateGroup, name, () =>
-          Effect.succeed(name),
-        ),
+        FunctionImpl.make(schema, isolateGroup, name, handlers[name]),
       ),
     ),
     Layer.provide(
@@ -99,7 +103,7 @@ const isolateBackend = () => {
     ),
     GroupImpl.finalize,
   );
-  return { schema, layer };
+  return { schema, layer, handlers };
 };
 
 const nativeNodeAction = actionGeneric({
@@ -163,19 +167,21 @@ const registrations = (
     <Ctx, Args, R>(handler: (ctx: Ctx, args: Args) => Promise<R>) =>
     (ctx: Ctx, args: Args) =>
       handler(ctx, args);
-  const forwarded = {
-    ...Rec.fromEntries(
-      Arr.map(confectNames, (name) => [
-        name,
-        RegisteredConvexFunction.register({
-          ...definitions[name],
-          handler: forward(definitions[name].handler as never),
-        } as never),
-      ]),
+  const forwarded = Rec.fromEntries([
+    ...Arr.map(
+      confectNames,
+      (name) =>
+        [
+          name,
+          RegisteredConvexFunction.register({
+            ...definitions[name],
+            handler: forward(definitions[name].handler as never),
+          } as never),
+        ] as const,
     ),
-    nativeQuery: definitions.nativeQuery.handler,
-    nativeMutation: definitions.nativeMutation.handler,
-  };
+    ["nativeQuery", definitions.nativeQuery.handler],
+    ["nativeMutation", definitions.nativeMutation.handler],
+  ]);
   return { fixed, forwarded };
 };
 
@@ -254,6 +260,57 @@ describe("register", () => {
 });
 
 describe("registered functions", () => {
+  it.each(["fixed", "forwarded"] as const)(
+    "checks each %s definition with the original registry handler",
+    (kind) => {
+      const { schema, layer, handlers } = isolateBackend();
+      const seen: unknown[] = [];
+      const backendCheck = counted("backend");
+      PushCheck.register(schema, backendCheck.check);
+      PushCheck.register(
+        schema,
+        PushCheck.makeForFunction("definitions", (item) => {
+          seen.push(item.handler);
+          return item._tag === "Confect" && item.name === "internalMutation"
+            ? ["internal mutation is refused"]
+            : [];
+        }),
+      );
+      const functions = registrations(schema, layer)[kind];
+      expect(seen).toEqual([]);
+      for (const name of [
+        "publicQuery",
+        "internalQuery",
+        "publicMutation",
+        "publicAction",
+        "internalAction",
+      ] as const)
+        expect(exportArgs(functions[name])).toMatch(/^\{/);
+      expect(
+        thrown(() => exportArgs(functions.internalMutation)),
+      ).toMatchObject({
+        check: "definitions",
+        entry: "internalMutation",
+        refusals: ["internal mutation is refused"],
+      });
+      expect(exportArgs(functions.nativeQuery)).toMatch(/^\{/);
+      expect(exportArgs(functions.nativeMutation)).toMatch(/^\{/);
+      expect(exportArgs(functions.publicQuery)).toMatch(/^\{/);
+      expect(seen).toEqual([
+        handlers.publicQuery,
+        handlers.internalQuery,
+        handlers.publicMutation,
+        handlers.publicAction,
+        handlers.internalAction,
+        handlers.internalMutation,
+        nativeQuery,
+        nativeMutation,
+        handlers.publicQuery,
+      ]);
+      expect(backendCheck.runs.count).toBe(1);
+    },
+  );
+
   it.each(["fixed", "forwarded"] as const)(
     "every %s query, mutation and action runs the backend's checks once per check, then delegates",
     (kind) => {
@@ -450,12 +507,21 @@ describe("registered functions", () => {
       const { schema, layer } = isolateBackend();
       const { check, runs } = counted("authz", ["refused"]);
       PushCheck.register(schema, check);
+      let functionRuns = 0;
+      PushCheck.register(
+        schema,
+        PushCheck.makeForFunction("definitions", () => {
+          functionRuns++;
+          return ["refused"];
+        }),
+      );
       const invoked = registrations(schema, layer).fixed
         .nativeQuery as unknown as {
         readonly invokeQuery: (args: string) => Promise<string>;
       };
       yield* Effect.promise(() => invoked.invokeQuery("[{}]"));
       expect(runs.count).toBe(0);
+      expect(functionRuns).toBe(0);
     }).pipe(Effect.runPromise));
 
   it("every Node action, Confect or native, runs the backend's checks", () => {
@@ -472,6 +538,25 @@ describe("registered functions", () => {
       });
     expect(runs.count).toBe(1);
     expect(registered.native).not.toBe(nativeNodeAction);
+  });
+
+  it("passes each Node action's registry item to a function check", () => {
+    const schema = DatabaseSchema.make({});
+    const seen: unknown[] = [];
+    PushCheck.register(
+      schema,
+      PushCheck.makeForFunction("node definitions", (item) => {
+        seen.push(item._tag === "Confect" ? item.name : item.handler);
+        return [];
+      }),
+    );
+    const registered = RegisteredNodeFunction.buildForGroup<typeof nodeGroup>(
+      schema,
+      nodeLayer(schema),
+    );
+    for (const name of ["run", "hidden", "native"] as const)
+      expect(exportArgs(registered[name])).toMatch(/^\{/);
+    expect(seen).toEqual(["run", "hidden", nativeNodeAction]);
   });
 });
 
@@ -490,6 +575,19 @@ describe("HttpRouter.make", () => {
   );
   const router = (schema: DatabaseSchema.AnyWithProps) =>
     HttpRouter.make(schema, routes as never, { api: Api });
+
+  it("skips function checks without a registered function", () => {
+    const schema = DatabaseSchema.make({});
+    let runs = 0;
+    const check = PushCheck.makeForFunction("definitions", () => {
+      runs++;
+      return ["refused"];
+    });
+    PushCheck.register(schema, check);
+    expect(Result.isSuccess(PushCheck.verify(check))).toBe(true);
+    expect(router(schema).getRoutes()[0]?.[1]).toBe("GET");
+    expect(runs).toBe(0);
+  });
 
   it("runs the backend's checks once from getRoutes, then returns its routes", () => {
     const schema = DatabaseSchema.make({});

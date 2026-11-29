@@ -717,7 +717,7 @@ PushCheck.register(
 );
 ```
 
-The check returns its refusals as strings, and none when the source passes. Registering runs nothing. Every query, mutation and action Confect registers for the backend, a group's raw Convex functions included, runs the registered checks from its `exportArgs`, and the router `HttpRouter.make` builds runs them from its `getRoutes`. Convex calls both while it analyzes a push and never while it serves a call. A refusal fails the push, and the deployment keeps serving the last push that succeeded. A check runs at most once per check value in each loaded copy of `@confect/server`, so a call pays nothing.
+The check returns its refusals as strings, and none when the source passes. Registering runs nothing. Every query, mutation and action Confect registers for the backend, a group's raw Convex functions included, runs the registered checks from its `exportArgs`, and the router `HttpRouter.make` builds runs them from its `getRoutes`. Convex calls both while it analyzes a push and never while it serves a call. A refusal fails the push, and the deployment keeps serving the last push that succeeded. A check made by `PushCheck.make` runs at most once per check value in each loaded copy of `@confect/server`, so a call pays nothing.
 
 Convex evaluates each entry's own module graph when it analyzes it, so an entry runs only the checks its graph registers. Register from a module every entry of the backend imports, such as a provider its implementations use. A backend with neither a function nor a router runs no check at a push, and neither does a backend whose entries never reach the registration; give `Preflight.run` the schema to refuse the first.
 
@@ -731,6 +731,28 @@ Uncaught PushRefused: Push check "doors" refused the source while Convex analyze
 A `"use node"` action's refusal reads `Failed to analyze tasks/node.js: Push check "doors" refused …`. Convex discards a throw from `getRoutes`, so a refusing router returns one route whose method is the refusal, which Convex prints inside its own error: ``The `getRoutes()` method of Router did not return the expected type. … ('Push check "doors" refused the source while Convex analyzed http: …' is not not a routable method …)``.
 
 `exportArgs` is marked `@internal` in Convex, which does not promise to keep calling it during analysis. Pin Convex exactly and repeat the push contract test on each upgrade. A test backend never pushes, so `@confect/test`'s layers run a backend's push checks as they build it, before any call, an HTTP request included, and die with `PushRefused` on a refusal. See [Push checks](/guides/testing#push-checks) in the testing guide. For a backend built another way, such as `convexTest` directly, run `Preflight.run(modules, { schema })` from `@confect/test` before its first call.
+
+### Check each registered function
+
+Use `PushCheck.makeForFunction` to check the function Convex is analyzing. The callback receives a `FunctionRegistryItem.AnyWithProps` and returns refusal messages. For example, a project can require Confect implementations for all functions in its groups.
+
+```ts
+import * as PushCheck from "@confect/server/PushCheck";
+import schema from "./_generated/schema";
+
+PushCheck.register(
+  schema,
+  PushCheck.makeForFunction("confect implementations", (item) =>
+    item._tag === "Convex"
+      ? ["Use a Confect implementation for this function"]
+      : [],
+  ),
+);
+```
+
+A `Confect` item exposes the original implementation handler and its function metadata. A `Convex` item exposes the original registered Convex function supplied to the group. The check runs when Convex reads each registered query, mutation, or action's argument validator, including Node actions. A refusal identifies the function Convex was analyzing. The existing `PushCheck.make` still runs its backend-wide callback once per loaded check value.
+
+HTTP routers and backend-wide test preflight skip function callbacks because they have no function item. Register the check in an import every function reaches, and use the same Confect version across the deployment so each registration supplies its item.
 
 ### Transform registered definitions
 

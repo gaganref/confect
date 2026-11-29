@@ -70,8 +70,8 @@ export const Definition = Data.taggedEnum<Definition>();
  * A definition one loaded copy of `@confect/server` prepares may be registered
  * by another, so every copy reads it under this versioned key, as v1 defined
  * it: an object with the backend's database schema as `schema` and the
- * function's name as `name`. A change that cannot keep that meaning takes a new
- * versioned key.
+ * function's name as `name`. New definitions also carry their original registry
+ * item. Definitions from older copies still run backend-wide checks.
  */
 const preparedFor = Symbol.for(
   "@confect/server/RegisteredConvexFunction/preparedFor/v1",
@@ -80,6 +80,7 @@ const preparedFor = Symbol.for(
 interface PreparedFor {
   readonly schema: DatabaseSchema.AnyWithProps;
   readonly name: string;
+  readonly item?: FunctionRegistryItem.ConfectFunctionRegistryItem;
 }
 
 /**
@@ -123,9 +124,10 @@ const readPrepared = (
         reason: `expected an object, got ${target === null ? "null" : typeof target}`,
       }),
     );
-  const { schema, name } = target as {
+  const { schema, name, item } = target as {
     readonly schema?: unknown;
     readonly name?: unknown;
+    readonly item?: unknown;
   };
   const functionName = typeof name === "string" ? { functionName: name } : {};
   if (!DatabaseSchema.isDatabaseSchema(schema))
@@ -141,9 +143,21 @@ const readPrepared = (
         reason: "its name is not a string",
       }),
     );
+  if (
+    item !== undefined &&
+    (!FunctionRegistryItem.isFunctionRegistryItem(item) ||
+      item._tag !== "Confect")
+  )
+    return Result.fail(
+      InvalidPreparedDefinition.make({
+        functionName: name,
+        reason: "its item is not a Confect function registry item",
+      }),
+    );
   return Result.succeed({
     schema: schema as DatabaseSchema.AnyWithProps,
     name,
+    ...(item === undefined ? {} : { item }),
   });
 };
 
@@ -157,7 +171,11 @@ export const prepare = (
     prepareFor(databaseSchema, item, resolvedMiddlewares, observability),
     preparedFor,
     {
-      value: { schema: databaseSchema, name: item.name } satisfies PreparedFor,
+      value: {
+        schema: databaseSchema,
+        name: item.name,
+        item,
+      } satisfies PreparedFor,
       enumerable: true,
     },
   );
@@ -255,6 +273,7 @@ export const register = (self: Definition): RegisteredFunction.Any => {
         registered,
         prepared.success.schema,
         prepared.success.name,
+        prepared.success.item,
       );
 };
 

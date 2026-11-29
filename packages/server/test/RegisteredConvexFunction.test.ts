@@ -559,6 +559,25 @@ describe("register", () => {
     expect(() => exportArgs(registered)).not.toThrow();
   });
 
+  it("honors backend-wide checks on older prepared definitions", () => {
+    const prepared = preparedQuery() as ReturnType<typeof preparedQuery> & {
+      readonly [preparedFor]: {
+        readonly schema: DatabaseSchema.AnyWithProps;
+        readonly name: string;
+      };
+    };
+    const { schema, name } = prepared[preparedFor];
+    const older = {
+      ...prepared,
+      [preparedFor]: { schema, name },
+    };
+    const registered = RegisteredConvexFunction.register(older);
+    expect(thrown(() => exportArgs(registered))).toMatchObject({
+      check: "authz",
+      entry: "get",
+    });
+  });
+
   it("refuses a definition whose push check metadata has a null schema, naming its function", () => {
     const error = thrown(() =>
       RegisteredConvexFunction.register({

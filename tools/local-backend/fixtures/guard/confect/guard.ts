@@ -11,3 +11,14 @@ PushCheck.register(
   schema,
   PushCheck.make("guard", () => refusals("functions")),
 );
+PushCheck.register(
+  schema,
+  PushCheck.makeForFunction("function guard", (item) =>
+    verdict.refuse === "function" &&
+    item._tag === "Confect" &&
+    item.functionType === "query" &&
+    item.name === "version"
+      ? ["the version query is refused"]
+      : [],
+  ),
+);

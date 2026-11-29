@@ -86,12 +86,13 @@ export const buildForGroup = <Group extends GroupSpec.AnyWithProps>(
       Match.value(item).pipe(
         // A generated registration returns a raw Convex function's handler as
         // it is, so the handler runs the backend's push checks itself.
-        Match.tag("Convex", ({ handler }) =>
+        Match.tag("Convex", (raw) =>
           RegisteredConvexFunction.Definition.Registered({
             handler: PushCheck.guardCopy(
-              handler,
+              raw.handler,
               databaseSchema,
               Arr.join(path, "."),
+              raw,
             ),
           }),
         ),
