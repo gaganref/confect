@@ -118,15 +118,18 @@ const nodeGroup = GroupSpec.makeNode()
     FunctionSpec.convexPublicNodeAction<typeof nativeNodeAction>()("native"),
   );
 
+const nodeHandlers = {
+  run: () => Effect.succeed("run"),
+  hidden: () => Effect.succeed("hidden"),
+};
+
 const nodeLayer = (schema: DatabaseSchema.AnyWithProps) =>
   GroupImpl.make(schema, nodeGroup).pipe(
     Layer.provide(
-      FunctionImpl.make(schema, nodeGroup, "run", () => Effect.succeed("run")),
+      FunctionImpl.make(schema, nodeGroup, "run", nodeHandlers.run),
     ),
     Layer.provide(
-      FunctionImpl.make(schema, nodeGroup, "hidden", () =>
-        Effect.succeed("hidden"),
-      ),
+      FunctionImpl.make(schema, nodeGroup, "hidden", nodeHandlers.hidden),
     ),
     Layer.provide(
       FunctionImpl.make(schema, nodeGroup, "native", nativeNodeAction),
@@ -260,6 +263,21 @@ describe("register", () => {
 });
 
 describe("registered functions", () => {
+  it.each([
+    { kind: "backend-wide", make: PushCheck.make },
+    { kind: "function", make: PushCheck.makeForFunction },
+  ])(
+    "refuses to export args when a $kind check returns undefined",
+    ({ make }) => {
+      const { schema, layer } = isolateBackend();
+      const missingReturn =
+        (() => {}) as unknown as () => ReadonlyArray<string>;
+      PushCheck.register(schema, make("malformed", missingReturn));
+      const { fixed } = registrations(schema, layer);
+      expect(() => exportArgs(fixed.publicQuery)).toThrow(TypeError);
+    },
+  );
+
   it.each(["fixed", "forwarded"] as const)(
     "checks each %s definition with the original registry handler",
     (kind) => {
@@ -392,12 +410,19 @@ describe("registered functions", () => {
 
   it("guards a copy of each native function and leaves the native unchanged", () => {
     const { schema, layer } = isolateBackend();
-    PushCheck.register(schema, counted("authz", ["refused"]).check);
+    PushCheck.register(
+      schema,
+      PushCheck.makeForFunction("authz", () => ["refused"]),
+    );
     const { fixed } = registrations(schema, layer);
     expect(fixed.nativeQuery).not.toBe(nativeQuery);
     expect((fixed.nativeQuery as unknown as { isQuery: boolean }).isQuery).toBe(
       true,
     );
+    expect(thrown(() => exportArgs(fixed.nativeQuery))).toMatchObject({
+      check: "authz",
+      entry: "nativeQuery",
+    });
     expect(() => exportArgs(nativeQuery)).not.toThrow();
     expect(PushCheck.targetOf(nativeQuery)).toBeUndefined();
   });
@@ -546,7 +571,9 @@ describe("registered functions", () => {
     PushCheck.register(
       schema,
       PushCheck.makeForFunction("node definitions", (item) => {
-        seen.push(item._tag === "Confect" ? item.name : item.handler);
+        seen.push(
+          item._tag === "Confect" ? [item.name, item.handler] : item.handler,
+        );
         return [];
       }),
     );
@@ -556,7 +583,11 @@ describe("registered functions", () => {
     );
     for (const name of ["run", "hidden", "native"] as const)
       expect(exportArgs(registered[name])).toMatch(/^\{/);
-    expect(seen).toEqual(["run", "hidden", nativeNodeAction]);
+    expect(seen).toEqual([
+      ["run", nodeHandlers.run],
+      ["hidden", nodeHandlers.hidden],
+      nativeNodeAction,
+    ]);
   });
 });
 

@@ -1524,11 +1524,16 @@ The registry is one per process under `Symbol.for("@confect/server/PushCheck/reg
 
 ### Check registered functions individually
 
-`PushCheck.makeForFunction` checks the original registry item each time Convex
-reads a registered function's argument validator. A check can inspect its
-handler and metadata, including for Node actions and raw Convex functions.
-`PushCheck.make` retains its backend-wide verdict and per-check memo. HTTP
-router analysis and backend-wide preflight continue to use backend-wide checks.
+`PushCheck.makeForFunction` checks the original registry item of each query,
+mutation, or action registered through a Confect group whose module imports the
+check. This includes Node actions and raw Convex functions registered through
+such a group. Standalone Convex exports such as `queryGeneric`, the generated
+health query and deploy-steps mutation, and HTTP route handlers are outside its
+scope. Convex runs the callback and validates a prepared definition's registry
+item when it reads the argument validator during push analysis. `PushCheck.make`
+retains its backend-wide verdict and per-check memo. Test preflight runs
+backend-wide checks. A test backend runs a function check when it resolves a
+call to the checked function.
 
 Changeset: `push-check-function-items.md`, for `@confect/server`. Upstream: no proposal submitted.
 

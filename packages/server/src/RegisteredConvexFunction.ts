@@ -80,12 +80,12 @@ const preparedFor = Symbol.for(
 interface PreparedFor {
   readonly schema: DatabaseSchema.AnyWithProps;
   readonly name: string;
-  readonly item?: FunctionRegistryItem.ConfectFunctionRegistryItem;
+  readonly metadata: { readonly item?: unknown };
 }
 
 /**
- * A definition carries push check metadata under the `preparedFor` key that is
- * not the v1 shape, so registering it would skip its backend's push checks.
+ * A definition's push check metadata does not have the v1 shape required to run
+ * its backend's checks.
  */
 export class InvalidPreparedDefinition extends Schema.TaggedError<
   InvalidPreparedDefinition,
@@ -102,7 +102,7 @@ export class InvalidPreparedDefinition extends Schema.TaggedError<
       this.functionName === undefined
         ? "A prepared definition"
         : `The prepared definition of "${this.functionName}"`;
-    return `${subject} carries invalid push check metadata (${this.reason}), so registering it would skip its backend's push checks`;
+    return `${subject} carries invalid push check metadata (${this.reason})`;
   }
 }
 
@@ -124,11 +124,12 @@ const readPrepared = (
         reason: `expected an object, got ${target === null ? "null" : typeof target}`,
       }),
     );
-  const { schema, name, item } = target as {
+  const metadata = target as {
     readonly schema?: unknown;
     readonly name?: unknown;
     readonly item?: unknown;
   };
+  const { schema, name } = metadata;
   const functionName = typeof name === "string" ? { functionName: name } : {};
   if (!DatabaseSchema.isDatabaseSchema(schema))
     return Result.fail(
@@ -143,21 +144,10 @@ const readPrepared = (
         reason: "its name is not a string",
       }),
     );
-  if (
-    item !== undefined &&
-    (!FunctionRegistryItem.isFunctionRegistryItem(item) ||
-      item._tag !== "Confect")
-  )
-    return Result.fail(
-      InvalidPreparedDefinition.make({
-        functionName: name,
-        reason: "its item is not a Confect function registry item",
-      }),
-    );
   return Result.succeed({
     schema: schema as DatabaseSchema.AnyWithProps,
     name,
-    ...(item === undefined ? {} : { item }),
+    metadata,
   });
 };
 
@@ -175,7 +165,7 @@ export const prepare = (
         schema: databaseSchema,
         name: item.name,
         item,
-      } satisfies PreparedFor,
+      },
       enumerable: true,
     },
   );
@@ -259,22 +249,30 @@ export const make = (
  * Register a prepared definition with Convex. A definition {@link prepare}d for
  * a backend gets an `exportArgs` that first runs the push checks registered for
  * that backend's database schema, as `PushCheck` describes. A `Registered`
- * definition's handler is the one its builder guarded. A definition whose push
- * check metadata is present but malformed throws
- * {@link InvalidPreparedDefinition} rather than register without its checks.
+ * definition's handler is the one its builder guarded. Registration validates
+ * the schema and name in the push check metadata. `exportArgs` validates the
+ * item when Convex analyzes the function. Invalid metadata throws
+ * {@link InvalidPreparedDefinition}.
  */
 export const register = (self: Definition): RegisteredFunction.Any => {
   const prepared = readPrepared(self);
   if (Result.isFailure(prepared)) throw prepared.failure;
   const registered = registerUnguarded(self);
-  return prepared.success === undefined
-    ? registered
-    : PushCheck.guardMade(
-        registered,
-        prepared.success.schema,
-        prepared.success.name,
-        prepared.success.item,
-      );
+  if (prepared.success === undefined) return registered;
+  const { schema, name, metadata } = prepared.success;
+  return PushCheck.guardMade(registered, schema, name, () => {
+    const { item } = metadata;
+    if (item === undefined) return undefined;
+    if (
+      !FunctionRegistryItem.isFunctionRegistryItem(item) ||
+      item._tag !== "Confect"
+    )
+      throw InvalidPreparedDefinition.make({
+        functionName: name,
+        reason: "its item is not a Confect function registry item",
+      });
+    return item;
+  });
 };
 
 /**

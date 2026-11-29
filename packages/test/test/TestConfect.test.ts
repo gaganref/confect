@@ -6,7 +6,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Preflight, Sources, TestConfect } from "@confect/test";
-import { DatabaseSchema, MutationCtx } from "@confect/server";
+import {
+  DatabaseSchema,
+  FunctionImpl,
+  GroupImpl,
+  MutationCtx,
+  RegisteredFunctions,
+} from "@confect/server";
 import * as PushCheck from "@confect/server/PushCheck";
 import * as Layer from "effect/Layer";
 import { beforeEach, expect, expectTypeOf, it } from "@effect/vitest";
@@ -17,7 +23,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { App, Mount, Ref, Table } from "@confect/core";
+import { App, FunctionSpec, GroupSpec, Mount, Ref, Table } from "@confect/core";
 import {
   componentsGeneric,
   defineSchema,
@@ -1344,6 +1350,56 @@ it.effect.each(pushCheckCases)(
       );
       // The analysis memo the calls read is apart from the build's run.
       expect(graph.runs.route).toBe(1);
+    }),
+);
+
+it.effect.each(pushCheckTargets)(
+  "on %s, a function check refuses its query after the layer builds",
+  (target) =>
+    Effect.gen(function* () {
+      const { schema, convexSchema, modules } = pushChecked({
+        register: false,
+      });
+      const group = GroupSpec.make().addFunction(
+        FunctionSpec.publicQuery({
+          name: "read",
+          returns: () => Schema.String,
+        }),
+      );
+      const handler = vi.fn(() => Effect.succeed("read"));
+      const check = vi.fn(() => [pushCheckRefusal]);
+      PushCheck.register(
+        schema,
+        PushCheck.makeForFunction("function check", check),
+      );
+      const functions = RegisteredFunctions.buildForGroup<typeof group>(
+        schema,
+        GroupImpl.make(schema, group).pipe(
+          Layer.provide(FunctionImpl.make(schema, group, "read", handler)),
+          GroupImpl.finalize,
+        ),
+      );
+      const layer = TestConfect.layer(
+        schema,
+        convexSchema,
+        { ...modules, "tasks.ts": () => Promise.resolve(functions) },
+        { target },
+      );
+      const built = yield* builtThen(layer, (test) => {
+        expect(check).not.toHaveBeenCalled();
+        return Effect.exit(test.query(pushCheckRef.read));
+      });
+      assertIs(built, Exit.isSuccess);
+      diedWith(
+        built.value,
+        PushCheck.PushRefused.make({
+          check: "function check",
+          entry: "read",
+          refusals: [pushCheckRefusal],
+        }),
+      );
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(handler).not.toHaveBeenCalled();
     }),
 );
 

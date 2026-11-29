@@ -518,7 +518,9 @@ describe("register", () => {
   /**
    * A query prepared for a backend of its own, whose push check refuses.
    */
-  const preparedQuery = () => {
+  const preparedQuery = (
+    check = PushCheck.make("authz", () => ["role editor has no level"]),
+  ) => {
     const item = FunctionRegistryItem.make({
       functionSpec: FunctionSpec.publicQuery({
         name: "get",
@@ -529,11 +531,14 @@ describe("register", () => {
     });
     assert(item._tag === "Confect");
     const database = DatabaseSchema.make({});
-    PushCheck.register(
-      database,
-      PushCheck.make("authz", () => ["role editor has no level"]),
-    );
-    return RegisteredConvexFunction.prepare(database, item);
+    PushCheck.register(database, check);
+    const prepared = RegisteredConvexFunction.prepare(database, item);
+    return prepared as typeof prepared & {
+      readonly [preparedFor]: {
+        readonly schema: DatabaseSchema.AnyWithProps;
+        readonly name: string;
+      };
+    };
   };
 
   const exportArgs = (registered: unknown) =>
@@ -560,12 +565,7 @@ describe("register", () => {
   });
 
   it("honors backend-wide checks on older prepared definitions", () => {
-    const prepared = preparedQuery() as ReturnType<typeof preparedQuery> & {
-      readonly [preparedFor]: {
-        readonly schema: DatabaseSchema.AnyWithProps;
-        readonly name: string;
-      };
-    };
+    const prepared = preparedQuery();
     const { schema, name } = prepared[preparedFor];
     const older = {
       ...prepared,
@@ -577,6 +577,46 @@ describe("register", () => {
       entry: "get",
     });
   });
+
+  it.effect(
+    "reads and validates the prepared item only during push analysis",
+    () =>
+      Effect.gen(function* () {
+        const check = vi.fn(() => ["refused"]);
+        const prepared = preparedQuery(
+          PushCheck.makeForFunction("authz", check),
+        );
+        const { schema, name } = prepared[preparedFor];
+        let itemReads = 0;
+        const definition = {
+          ...prepared,
+          [preparedFor]: {
+            schema,
+            name,
+            get item() {
+              itemReads++;
+              return null;
+            },
+          },
+        };
+        const registered = RegisteredConvexFunction.register(definition);
+        const query = registered as unknown as {
+          readonly invokeQuery: (args: string) => Promise<string>;
+        };
+        const result = yield* Effect.promise(() => query.invokeQuery("[{}]"));
+        expect(result).toBe('"ok"');
+        expect(itemReads).toBe(0);
+        expect(check).not.toHaveBeenCalled();
+
+        expect(thrown(() => exportArgs(registered))).toMatchObject({
+          _tag: "InvalidPreparedDefinition",
+          functionName: "get",
+          reason: "its item is not a Confect function registry item",
+        });
+        expect(itemReads).toBe(1);
+        expect(check).not.toHaveBeenCalled();
+      }),
+  );
 
   it("refuses a definition whose push check metadata has a null schema, naming its function", () => {
     const error = thrown(() =>
@@ -592,7 +632,7 @@ describe("register", () => {
       _tag: "InvalidPreparedDefinition",
       functionName: "get",
       message:
-        'The prepared definition of "get" carries invalid push check metadata (its schema is not a database schema), so registering it would skip its backend\'s push checks',
+        'The prepared definition of "get" carries invalid push check metadata (its schema is not a database schema)',
     });
   });
 

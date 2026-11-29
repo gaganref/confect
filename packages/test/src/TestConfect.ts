@@ -400,15 +400,15 @@ export type DeclaredApp<DatabaseSchema_ extends DatabaseSchema.AnyWithProps> =
  * Pass `{ target: "kernel" }` to run it on Confect's test kernel instead of
  * convex-test, with the modules' `sources` beside it.
  *
- * Building it runs the push checks registered for the app and each component a
- * kit registers, before it serves any call, an HTTP request included. It dies
- * with `PushRefused` when a push would refuse the source, or with `NoPushEntry`
- * when checks are registered for the app's or a component's schema but none of
- * its functions or routers runs them. A component the test registers later,
- * once the backend is built, is refused with `LateRegistrationUnsupported`
- * where push checks, or its own tables' deploy checks, are involved: declare it
- * in a kit instead. Pass `pushChecks: "skip"` to build a refused source on
- * purpose.
+ * Building runs the backend-wide push checks for the app and each component a
+ * kit registers. It dies with `PushRefused` on a backend-wide refusal or
+ * `NoPushEntry` when a schema has registered checks but no guarded function or
+ * router. The test backend runs function checks when it resolves a call to the
+ * checked function, and a refusal fails that call before the handler runs.
+ *
+ * Declare components with push checks or table deploy checks in a kit.
+ * Registering them after the build dies with `LateRegistrationUnsupported`.
+ * Pass `pushChecks: "skip"` to skip build preflight.
  */
 export function layer<DatabaseSchema_ extends DatabaseSchema.AnyWithProps>(
   app: DeclaredApp<DatabaseSchema_> & WithoutPackagedSources,

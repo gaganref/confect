@@ -347,7 +347,7 @@ A component the test registers later with `registerComponent`, once the layer is
 
 Push checks are registered at module scope, as `PushCheck.register` documents. A check registered inside a handler, or in a mount's `init` or the `seed`, after the build, is not a supported path, and the layer does not verify it.
 
-Preflight runs the backend-wide checks from `PushCheck.make`. Use a local Convex push to test analysis of each function with `PushCheck.makeForFunction`. [Check each registered function](/server/backend-declaration#check-each-registered-function).
+Preflight runs the backend-wide checks from `PushCheck.make`. The test backend runs a function check from `PushCheck.makeForFunction` when it resolves a call to the checked function. A refusal fails that call before the handler runs. Use a local Convex push to test analysis of every eligible function. [Check each registered function](/server/backend-declaration#check-each-registered-function).
 
 To assert that a build refuses, take its exit:
 

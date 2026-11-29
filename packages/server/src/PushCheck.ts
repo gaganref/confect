@@ -12,10 +12,11 @@ import type * as FunctionRegistryItem from "./FunctionRegistryItem.js";
  * Convex calls each registered query, mutation and action's `exportArgs` while
  * it analyzes a push, to read the function's argument validator, and never
  * while it serves a call. It calls the HTTP router's `getRoutes` the same way.
- * Every function Confect registers, raw Convex functions in a group included,
- * and every router `HttpRouter.make` builds, runs the checks {@link register}ed
- * for its backend's database schema from those callbacks, and a refusal fails
- * the push. The deployment then keeps serving the last push that succeeded.
+ * Functions registered through a Confect group and routers built by
+ * `HttpRouter.make` run backend-wide checks {@link register}ed for their schema
+ * from those callbacks. Only the functions run {@link makeForFunction} checks. A
+ * refusal fails the push, and the deployment keeps serving the last push that
+ * succeeded.
  *
  * Convex marks `exportArgs` `@internal` (`server/registration.ts` in convex
  * 1.49.0). It is not a supported extension point, so a Convex release could
@@ -61,10 +62,11 @@ export const make = (
 ): PushCheck => ({ [TypeId]: TypeId, name, check });
 
 /**
- * Make a check that runs each time Convex reads a registered function's
- * argument validator. The item carries the handler the implementation
+ * Make a check that runs when Convex reads the argument validator of a query,
+ * mutation, or action registered through a Confect group whose module imports
+ * the check's registration. The item carries the handler the implementation
  * registered, before Confect wraps it. Routers and backend-wide {@link verify}
- * calls have no function item and skip this callback.
+ * calls skip this callback.
  *
  * @stability unstable
  */
@@ -163,10 +165,10 @@ const registry = (): Registry =>
 
 /**
  * Register `check` for the backend whose database schema is `schema`, the
- * default export of its generated `_generated/schema` module, once. Every
- * function and HTTP router of that backend whose module graph reaches the call
- * runs it in Convex's push analysis. Registering evaluates no schema and runs
- * no check.
+ * default export of its generated `_generated/schema` module, once. A guarded
+ * entry runs the applicable checks in Convex's push analysis if its module
+ * graph reaches the registration. Registering evaluates no schema and runs no
+ * check.
  *
  * Register at the module scope of code every entry of the backend imports, such
  * as a provider its implementations use, since Convex evaluates each entry's
@@ -243,13 +245,13 @@ const runChecks = (
   item?: FunctionRegistryItem.AnyWithProps,
 ): Result.Result<void, PushRefused> => {
   for (const self of registered(schema)) {
-    const refusals =
-      self.checkFunction === undefined
-        ? runBackendCheck(self)
-        : item === undefined
-          ? undefined
-          : self.checkFunction(item);
-    if (refusals !== undefined && Arr.isReadonlyArrayNonEmpty(refusals))
+    let refusals: ReadonlyArray<string>;
+    if (self.checkFunction === undefined) refusals = runBackendCheck(self);
+    else {
+      if (item === undefined) continue;
+      refusals = self.checkFunction(item);
+    }
+    if (Arr.isReadonlyArrayNonEmpty(refusals))
       return Result.fail(
         PushRefused.make({ check: self.name, entry, refusals }),
       );
@@ -309,6 +311,10 @@ const isRegistered = (u: unknown): u is Registered =>
   typeof u === "function" &&
   typeof (u as { exportArgs?: unknown }).exportArgs === "function";
 
+type GuardItem =
+  | FunctionRegistryItem.AnyWithProps
+  | (() => FunctionRegistryItem.AnyWithProps | undefined);
+
 /**
  * Give `registered`, a function this library just made, an `exportArgs` that
  * runs the checks registered for `schema` first, then its own.
@@ -319,7 +325,7 @@ export const guardMade = <F>(
   fn: F,
   schema: object,
   entry: string,
-  item?: FunctionRegistryItem.AnyWithProps,
+  item?: GuardItem,
 ): F => {
   if (!isRegistered(fn)) return fn;
   guard(fn, unguardedOf(fn), schema, entry, item);
@@ -346,12 +352,13 @@ const guard = (
   unguarded: () => string,
   schema: object,
   entry: string,
-  item?: FunctionRegistryItem.AnyWithProps,
+  item?: GuardItem,
 ): void => {
   Object.defineProperties(target, {
     exportArgs: {
       value: () => {
-        throwRefusal(runChecks(schema, entry, item));
+        const registryItem = typeof item === "function" ? item() : item;
+        throwRefusal(runChecks(schema, entry, registryItem));
         return unguarded();
       },
       enumerable: true,
