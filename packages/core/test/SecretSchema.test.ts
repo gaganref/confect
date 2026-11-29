@@ -436,3 +436,109 @@ describe("SecretSchema.hasSecret on toEncoded of a recursive schema", () => {
     },
   );
 });
+
+// Plain recursive schemas under stacked encodings Effect derives with
+// `toEncoded`, each read as plain, quickly.
+const binTree: Schema.Codec<any, any> = Schema.Struct({
+  left: Schema.optionalKey(
+    Schema.suspend((): Schema.Codec<any, any> => binTree),
+  ),
+  right: Schema.optionalKey(
+    Schema.suspend((): Schema.Codec<any, any> => binTree),
+  ),
+  label: Schema.String,
+}).pipe(Schema.encodeKeys({ label: "l" }));
+const jsonNode: Schema.Codec<any, any> = Schema.Struct({
+  value: Schema.String,
+  children: Schema.Array(
+    Schema.suspend((): Schema.Codec<any, any> => jsonNode),
+  ),
+}).pipe(Schema.encodeKeys({ value: "v" }));
+const encodedA: Schema.Codec<any, any> = Schema.Struct({
+  b: Schema.optionalKey(Schema.suspend((): Schema.Codec<any, any> => encodedB)),
+  x: Schema.String,
+}).pipe(Schema.encodeKeys({ x: "xx" }));
+const encodedB: Schema.Codec<any, any> = Schema.Struct({
+  a: Schema.optionalKey(Schema.suspend((): Schema.Codec<any, any> => encodedA)),
+  y: Schema.String,
+}).pipe(Schema.encodeKeys({ y: "yy" }));
+// A recursion through `n` structs, each with a renamed key.
+const cycle = (n: number): Schema.Codec<any, any> => {
+  const nodes: Array<Schema.Codec<any, any>> = [];
+  for (let i = 0; i < n; i += 1) {
+    nodes.push(
+      Schema.Struct({
+        next: Schema.optionalKey(
+          Schema.suspend((): Schema.Codec<any, any> => nodes[(i + 1) % n]!),
+        ),
+        label: Schema.String,
+      }).pipe(Schema.encodeKeys({ label: `l${i}` })),
+    );
+  }
+  return nodes[0]!;
+};
+const wrapped = (inner: Schema.Codec<any, any>) =>
+  Schema.Struct({ inner, name: Schema.String }).pipe(
+    Schema.encodeKeys({ name: "n" }),
+  );
+const plainRecursions: ReadonlyArray<
+  readonly [string, Schema.Codec<any, any>]
+> = [
+  ["a wrapped recursive binary tree", wrapped(binTree)],
+  ["a wrapped recursive JSON node", wrapped(jsonNode)],
+  ["a wrapped mutual recursion", wrapped(encodedA)],
+  ["a recursion with renamed keys re-encoded", reencoded(recEncKeys)],
+];
+
+describe("SecretSchema.hasSecret on plain recursions under stacked encodings", () => {
+  const cases: ReadonlyArray<readonly [string, Schema.Codec<any, any>]> = [
+    ...plainRecursions,
+    ...Arr.map(
+      plainRecursions,
+      ([name, schema]) =>
+        [`toEncoded of ${name}`, Schema.toEncoded(schema)] as const,
+    ),
+    [
+      "toEncoded of a mutual recursion with renamed keys",
+      Schema.toEncoded(encodedA),
+    ],
+    [
+      "toEncoded of a recursion through eight schemas with renamed keys",
+      Schema.toEncoded(cycle(8)),
+    ],
+  ];
+  it.each(cases)(
+    "finds none in %s, within a second",
+    { timeout: 1000 },
+    (_, schema) => {
+      expect(SecretSchema.hasSecret(schema.ast)).toBe(false);
+    },
+  );
+
+  it(
+    "fails closed on toEncoded of a recursion through nine schemas with renamed keys",
+    { timeout: 5000 },
+    () => {
+      expect(SecretSchema.hasSecret(Schema.toEncoded(cycle(9)).ast)).toBe(true);
+    },
+  );
+});
+
+describe("SecretSchema.hasSecret on a suspension decoded from a copy", () => {
+  it.each([
+    ["toEncoded", (s: Schema.Codec<any, any>) => Schema.toEncoded(s)],
+    ["flip", (s: Schema.Codec<any, any>) => Schema.flip(s)],
+  ] as const)(
+    "finds the Schema.Redacted of a struct whose %s the suspension decodes from",
+    (_, copy) => {
+      const held = Schema.Struct({ token: Schema.Redacted(Schema.String) });
+      const schema = copy(held).pipe(
+        Schema.decodeTo(
+          Schema.suspend(() => Schema.Struct({ token: Schema.String })),
+          SchemaTransformation.passthrough({ strict: false }) as never,
+        ),
+      );
+      expect(SecretSchema.hasSecret(schema.ast)).toBe(true);
+    },
+  );
+});
