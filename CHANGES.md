@@ -535,31 +535,42 @@ kept secret number gives its decimal text, and a document's system fields give
 none. A union's members are chosen by their wire node. Changeset:
 `secret-walks-encoding.md`. Upstream: Unrecorded.
 
-## A failure's uncopied values are scrubbed
+## A failure that shows a secret is replaced whole
 
-The test kit's scrubbing of a failure copies its errors, arrays and plain
-objects with every kept secret replaced, but it passed any other value through
-as it was. A Confect function's defect reaches the kit as an `Error` whose
-`cause` is the Effect `Cause`, so a report printed the secret inside it, as
-`[cause]: Cause([Die(Error: … <value>)])`, and a class instance, a `Map` or a
-`Set` did the same at any field. Such a value is now judged by the union of what
-the printers a failure reaches show of it: Node's inspector, hidden properties
-included and with no line breaks, `String(value)`, and a view of vitest 5.1's
-error serializer that runs getters and `toJSON` as it does. A secret is found
-raw, as JSON escapes it and as the inspector escapes it. When any printer shows
-one, the scrubbed copy holds the inspector's text with every kept secret
-replaced, so a scrubbed `cause` that was a `Cause` is then a string. An error or
-plain object with a custom inspector, and an error whose own prototypes define a
-`message` or `stack` getter, as `DOMException` does, are judged the same way.
-The value is printed within explicit limits, 8 levels deep, 1,000 entries,
-100,000 characters and 10,000 printed values. It is replaced by the marker past
-any of them, at a cut in the inspector's text, when a printer throws, when its
-bytes hold a kept secret's UTF-8 bytes, when a key or a symbol's description
-holds a kept secret, or when reading it throws, so the scrubbing never throws. A
-value no printer shows a kept secret in is kept as it is, and the caller's error
-is never changed. A getter, proxy or custom inspector that answers differently
-when the kit reads it than when a printer does is a forged object, left to
-review. Changeset: `failure-scrubs-uncopied-values.md`. Upstream: Unrecorded.
+The test kit's scrubbing of a failure copied its errors, arrays and plain
+objects with every kept secret replaced, but passed any other value through as
+it was. A Confect function's defect reaches the kit as an `Error` whose `cause`
+is the Effect `Cause`, so a report printed the secret inside it, as `[cause]:
+Cause([Die(Error: … <value>)])`. Copying field by field could not close this:
+each printer reads a value its own way, through getters, `toJSON`, `toString`,
+custom inspectors, prototypes and hidden properties.
+
+A failure is now judged once, as a whole, by the printers a failure reaches.
+These are Node's inspector, hidden properties included, on one line and within 8
+levels, 1,000 entries and 100,000 characters; vitest's own error serializer,
+`serializeValue` from `@vitest/utils/serialize`, now a dependency of
+`@confect/test`; `String(thrown)`; and Effect's report of the failure as a
+defect, which also renders each `Cause` on its `cause` chain. A kept secret is
+searched for raw, inside a JSON string, as the inspector escapes it in each of
+its three quote styles, and as the inspector prints its UTF-8 bytes.
+
+When no printer shows one, the failure is returned as it was. When one does, the
+failure is replaced by a new plain `Error` that carries the failure's name and,
+as its message and stack, the inspector's text with every kept secret replaced.
+That text is the marker instead when the inspector printed it twice, the second
+time with every limit one higher, and the two differ, since the first was cut.
+It is also the marker when a printer throws, or when a form of a secret, or a
+run of four or more of its characters that no printer escapes, survives the
+replacing. So the scrubbing never throws. A thrown string is scrubbed as text
+and stays a string.
+
+The cost: a failure that held a secret reaches a product test as a plain
+`Error`, so `instanceof`, a `Cause` on `cause` and a match on its fields no
+longer apply to it. A failure that held none keeps its identity, and the
+caller's error is never changed. A getter or proxy that answers the kit
+differently than it later answers a runner, or a prototype changed after the
+failure was judged, is a forged value left to review. Changeset:
+`failure-scrubs-uncopied-values.md`. Upstream: Unrecorded.
 
 ## Test kernel snapshots
 
