@@ -718,6 +718,33 @@ describe("ConvexClient", () => {
   );
 
   it.effect(
+    "refuses an explicit management login past 64 KiB as a configuration error that names the limit",
+    () => {
+      const http = mockHttp([]);
+      const login = Redacted.make(Str.repeat(65_537)("l"));
+      return Effect.gen(function* () {
+        const services = yield* Layer.build(
+          ConvexClient.layer({ token: login }).pipe(Layer.provide(http.layer)),
+        );
+        return yield* Effect.gen(function* () {
+          const client = yield* ConvexClient.ConvexClient;
+          const error = yield* client.getProject(42).pipe(Effect.flip);
+          assert(Schema.is(ConvexClient.ConvexApiError)(error));
+          expect(error).toMatchObject({
+            operation: "configure",
+            code: "InvalidConfiguration",
+          });
+          expect(error.cause).toBeInstanceOf(Redaction.CredentialTooLong);
+          expect(error.message).toContain("longer than 64 KiB");
+          expect(error.message).not.toMatch(/log in|profile/i);
+          expect(http.requests).toEqual([]);
+          yield* expectSecretSafe(error, Redacted.value(login));
+        }).pipe(Effect.provideContext(services));
+      });
+    },
+  );
+
+  it.effect(
     "reports a deploy key past 64 KiB from create_deploy_key as an invalid response",
     () => {
       const http = mockHttp([
