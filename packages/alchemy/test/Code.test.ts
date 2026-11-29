@@ -1407,6 +1407,26 @@ describe("Code command boundary", () => {
   );
 
   it.effect.each(opaqueSets)(
+    "shows a failed stream whole, through %s, when only its secret made it longer than 8,192 characters",
+    ([, made]) =>
+      Effect.gen(function* () {
+        const credentials = yield* made;
+        const secret = `fake-secret-${String.repeat(10_798)("s")}`;
+        yield* credentials.add(Redacted.make(secret));
+        const head = "BUILD_FAILED: section auth failed to render\n";
+        const rest = `\nuseful diagnostic ${String.repeat(102)("-")}\n`;
+        const output = `${head}${secret}${rest}`;
+        expect(output.length).toBe(10_976);
+        const shown = yield* preparing(encoded(output), 1, credentials);
+        assertIs(shown, Predicate.isNotUndefined);
+        const whole = `${head}<REDACTED>${rest}`;
+        expect(whole.length).toBe(176);
+        expect(shown.stdout).toBe(whole);
+        expect(shown.stderr).toBe(whole);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.each(opaqueSets)(
     "shows one fixed line and nothing of a failed stream past the capture limit, through %s",
     ([, made]) =>
       Effect.gen(function* () {
