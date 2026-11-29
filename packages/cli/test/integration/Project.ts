@@ -262,10 +262,12 @@ export const make = Effect.gen(function* () {
   });
   const generatedFiles = Effect.gen(function* () {
     const files = yield* generatedPaths;
-    const actual = yield* Effect.forEach(files, (file) =>
-      fs
-        .readFileString(path.join(root, file))
-        .pipe(Effect.map((contents) => [file, contents] as const)),
+    const actual = yield* Effect.forEach(
+      Arr.filter(files, Str.endsWith(".ts")),
+      (file) =>
+        fs
+          .readFileString(path.join(root, file))
+          .pipe(Effect.map((contents) => [file, contents] as const)),
     );
     return Rec.fromEntries(actual);
   });
