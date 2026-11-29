@@ -1667,9 +1667,123 @@ const wireCases: ReadonlyArray<{
     plain: [label],
   },
   {
-    form: "a class with a secret, which the kit cannot name, so it is secret whole",
+    form: "a class with a secret and a plain label",
     field: HeldSecret,
     value: (c) => ({ token: c, label }),
+    plain: [label],
+  },
+  {
+    form: "a struct with a secret and renamed keys",
+    field: Schema.Struct({ token: Secret, label: Schema.String }).pipe(
+      Schema.encodeKeys({ token: "t" }),
+    ),
+    value: (c) => ({ t: c, label }),
+    plain: [],
+  },
+  {
+    form: "a struct whose encode swaps its plain and secret fields",
+    field: SecretPair.pipe(
+      Schema.encode({
+        decode: SchemaGetter.transform((value: any) => ({
+          plain: value.secret,
+          secret: value.plain,
+        })),
+        encode: SchemaGetter.transform((value: any) => ({
+          plain: value.secret,
+          secret: value.plain,
+        })),
+      }) as never,
+    ),
+    value: (c) => ({ plain: `${c}-plain`, secret: `${c}-secret` }),
+    plain: [],
+  },
+  {
+    form: "a plain wire field moved into a decoded Schema.Redacted",
+    field: Schema.Struct({ x: Schema.String, y: Schema.String }).pipe(
+      Schema.decodeTo(
+        Schema.Struct({ x: Schema.Redacted(Schema.String), y: Schema.String }),
+        SchemaTransformation.transform({
+          decode: ({ x, y }: any) => ({ x: Redacted.make(y), y: x }),
+          encode: ({ x, y }: any) => ({ x: y, y: Redacted.value(x) }),
+        }) as never,
+      ),
+    ),
+    value: (c) => ({ x: `${c}-x`, y: `${c}-y` }),
+    plain: [],
+  },
+  {
+    form: "a secret decoded into a plain field beside a field decoded through a released secret",
+    field: Schema.Struct({ a: Secret, b: Schema.String }).pipe(
+      Schema.decodeTo(
+        Schema.Struct({ a: Schema.String, b: Released }),
+        SchemaTransformation.transform({
+          decode: ({ a, b }: any) => ({ a: Redacted.value(a), b }),
+          encode: ({ a, b }: any) => ({ a: Redacted.make(a), b }),
+        }) as never,
+      ),
+    ),
+    value: (c) => ({ a: `${c}-a`, b: `${c}-b` }),
+    plain: [],
+  },
+  {
+    form: "the same decoded into an option",
+    field: Schema.Struct({ a: Secret, b: Schema.String }).pipe(
+      Schema.decodeTo(
+        Schema.Struct({ a: Schema.String, b: Released }).pipe(Schema.Option),
+        SchemaTransformation.transform({
+          decode: ({ a, b }: any) => Option.some({ a: Redacted.value(a), b }),
+          encode: (held: any) => {
+            const { a, b } = Option.getOrThrow(held) as any;
+            return { a: Redacted.make(a), b };
+          },
+        }) as never,
+      ),
+    ),
+    value: (c) => ({ a: `${c}-a`, b: `${c}-b` }),
+    plain: [],
+  },
+  {
+    form: "a tuple with a secret rest decoded into an array through a passthrough",
+    field: Schema.TupleWithRest(Schema.Tuple([Schema.String]), [Secret]).pipe(
+      Schema.decodeTo(
+        Schema.Array(Secret.pipe(Schema.toType)),
+        SchemaTransformation.passthrough({ strict: false }) as never,
+      ),
+    ),
+    value: (c) => [`${c}-first`, `${c}-rest`],
+    plain: [],
+  },
+  {
+    form: "a struct with a secret rest record decoded into a record through a passthrough",
+    field: Schema.StructWithRest(Schema.Struct({ a: Schema.String }), [
+      Schema.Record(Schema.String, Secret),
+    ]).pipe(
+      Schema.decodeTo(
+        Schema.Record(Schema.String, Secret.pipe(Schema.toType)),
+        SchemaTransformation.passthrough({ strict: false }) as never,
+      ),
+    ),
+    value: (c) => ({ a: `${c}-a`, k: `${c}-k` }),
+    plain: [],
+  },
+  {
+    form: "a declaration that is not Effect's Option behind optionFromNullOr, swapping fields",
+    field: Schema.NullOr(SecretPair).pipe(
+      Schema.decodeTo(
+        Schema.declareConstructor<any>()(
+          [SecretPair.pipe(Schema.toType)],
+          () => (input: any) =>
+            Effect.succeed(
+              Option.map(input as Option.Option<any>, (value: any) => ({
+                plain: Redacted.value(value.secret),
+                secret: Redacted.make(value.plain),
+              })),
+            ),
+        ),
+        SchemaTransformation.optionFromNullOr() as never,
+      ),
+    ),
+    value: (c) => ({ plain: `${c}-plain`, secret: `${c}-secret` }),
     plain: [],
   },
   {
@@ -1743,14 +1857,74 @@ describe("redaction through the wire node", () => {
     Redaction.mark(
       {
         "canary-wire-root-key-3f2a": "v",
-        _id: "row-id",
-        _creationTime: 1,
+        _id: "jd7f5m2qk8x9a3bc4de5fg6hj7",
+        _creationTime: 1_795_886_122_030.5,
       },
       [{ at: [], shape }],
       secrets,
     );
     expect(secrets.searchable()).toContain("canary-wire-root-key-3f2a");
-    expect(secrets.searchable()).not.toContain("_creationTime");
+    expect(
+      Arr.filter(secrets.searchable(), (text) =>
+        [
+          "_creationTime",
+          "_id",
+          "jd7f5m2qk8x9a3bc4de5fg6hj7",
+          "1795886122030.5",
+        ].includes(text),
+      ),
+    ).toEqual([]);
+  });
+
+  it("marks only the record with secret keys beside a plain label, as sensitiveAt reads it", () => {
+    const secrets = new Redaction.Secrets();
+    const shape = Schema.Struct({
+      label: Schema.String,
+      map: Schema.Record(Released, Schema.String),
+    }).ast;
+    const marked = Redaction.mark(
+      { label: "a plain label", map: { "canary-wire-map-key-7c1d": "v" } },
+      [{ at: [], shape }],
+      secrets,
+    );
+    expect({
+      marked,
+      label: Redaction.sensitiveAt(shape, ["label"]),
+      map: Redaction.sensitiveAt(shape, ["map", "any"]),
+    }).toEqual({
+      marked: {
+        label: "a plain label",
+        map: { [Redaction.markerKey]: expect.any(Number) },
+      },
+      label: false,
+      map: true,
+    });
+  });
+
+  it("keeps no plain record key of a whole value whose schema holds a recursion with renamed keys", () => {
+    const tree: Schema.Codec<any, any> = Schema.Struct({
+      next: Schema.optionalKey(
+        Schema.suspend((): Schema.Codec<any, any> => tree),
+      ),
+      name: Schema.String,
+    }).pipe(Schema.encodeKeys({ name: "n" }));
+    const shape = Schema.Struct({
+      tree,
+      meta: Schema.Record(Schema.String, Schema.String),
+      token: Secret,
+    }).pipe(Schema.encodeKeys({ token: "t" })).ast;
+    const secrets = new Redaction.Secrets();
+    Redaction.mark(
+      {
+        tree: { n: "root" },
+        meta: { "plain-meta-key": "v" },
+        t: "canary-wire-tree-token-4b8e",
+      },
+      [{ at: [], shape }],
+      secrets,
+    );
+    expect(secrets.searchable()).toContain("canary-wire-tree-token-4b8e");
+    expect(secrets.searchable()).not.toContain("plain-meta-key");
   });
 
   it("keeps an option's null unmarked", () => {
