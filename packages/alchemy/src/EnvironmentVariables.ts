@@ -702,9 +702,24 @@ export const provider = Effect.gen(function* () {
             changes.push({ name, value: original });
         } else if (current !== undefined) changes.push({ name });
       }
+      // Convex refuses an update that unsets a variable the live code requires
+      // and applies none of it, so every owned variable stays as it is.
+      // Deleting the deployment removes them.
       if (changes.length > 0)
         yield* update(output.url, changes).pipe(
           Effect.catchTag("ConvexNotFound", () => Effect.void),
+          Effect.catchIf(
+            (error) =>
+              error._tag === "ConvexApiError" &&
+              error.serverCode === "RequiredEnvironmentVariable",
+            () =>
+              Effect.logWarning(
+                `Left environment variables ${Arr.join(
+                  Arr.map(changes, ({ name }) => name),
+                  ", ",
+                )} in place because Convex refused the update: the deployment's live code requires at least one of them`,
+              ),
+          ),
         );
     }),
   } satisfies Provider.ProviderServiceInput<EnvironmentVariables>;
