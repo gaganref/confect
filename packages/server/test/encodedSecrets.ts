@@ -6,6 +6,7 @@
 import * as Arr from "effect/Array";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as SchemaGetter from "effect/SchemaGetter";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 const Secret = Schema.RedactedFromValue(Schema.String);
@@ -181,4 +182,47 @@ export const schemaShapes = (): ReadonlyArray<
 > => [
   ...Arr.map(shapes(), ({ name, schema }) => [name, schema] as const),
   ["a flipped secret", Schema.flip(Secret)],
+];
+
+// Plain recursive schemas under stacked encodings Effect derives with
+// `toEncoded`, which hold no secret.
+const binTree: Schema.Codec<any, any> = Schema.Struct({
+  left: Schema.optionalKey(
+    Schema.suspend((): Schema.Codec<any, any> => binTree),
+  ),
+  right: Schema.optionalKey(
+    Schema.suspend((): Schema.Codec<any, any> => binTree),
+  ),
+  label: Schema.String,
+}).pipe(Schema.encodeKeys({ label: "l" }));
+const encodedA: Schema.Codec<any, any> = Schema.Struct({
+  b: Schema.optionalKey(Schema.suspend((): Schema.Codec<any, any> => encodedB)),
+  x: Schema.String,
+}).pipe(Schema.encodeKeys({ x: "xx" }));
+const encodedB: Schema.Codec<any, any> = Schema.Struct({
+  a: Schema.optionalKey(Schema.suspend((): Schema.Codec<any, any> => encodedA)),
+  y: Schema.String,
+}).pipe(Schema.encodeKeys({ y: "yy" }));
+const wrapped = (inner: Schema.Codec<any, any>) =>
+  Schema.Struct({ inner, name: Schema.String }).pipe(
+    Schema.encodeKeys({ name: "n" }),
+  );
+
+/**
+ * Plain recursive schemas a route takes, each under stacked encodings.
+ */
+export const plainRecursions = (): ReadonlyArray<
+  readonly [string, Schema.Codec<any, any>]
+> => [
+  ["a wrapped recursive binary tree", wrapped(binTree)],
+  ["a wrapped mutual recursion", wrapped(encodedA)],
+  [
+    "a recursion with renamed keys re-encoded",
+    binTree.pipe(
+      Schema.encode({
+        decode: SchemaGetter.passthrough(),
+        encode: SchemaGetter.passthrough(),
+      }),
+    ),
+  ],
 ];

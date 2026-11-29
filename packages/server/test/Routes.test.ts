@@ -878,6 +878,16 @@ describe("a route that holds a secret", () => {
     },
   );
 
+  it.each(EncodedSecrets.plainRecursions())(
+    "is served when its payload is %s",
+    { timeout: 5000 },
+    (_, plain) => {
+      expect(
+        routeOf("POST", "/held", { tree: plain }, Schema.Null),
+      ).not.toThrow();
+    },
+  );
+
   it("is served when none of its slots holds one", () => {
     expect(
       routeOf(
