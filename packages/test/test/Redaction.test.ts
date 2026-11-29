@@ -2398,3 +2398,206 @@ describe("redaction of a failure's values within the printers' limits", () => {
     },
   );
 });
+
+class OwnGetter {
+  constructor(token: string) {
+    Object.defineProperty(this, "token", {
+      get: () => token,
+      enumerable: true,
+    });
+  }
+  describe(): string {
+    return "an own getter";
+  }
+}
+
+/**
+ * An error whose prototype reads its message from a getter, as `DOMException`
+ * reads its message from an internal slot.
+ */
+const loudError = (token: string): Error => {
+  const error = new Error();
+  Object.setPrototypeOf(
+    error,
+    Object.create(Error.prototype, {
+      name: { value: "LoudError" },
+      message: { get: () => token },
+    }) as object,
+  );
+  return error;
+};
+
+describe("redaction of a failure's harder shapes", () => {
+  const keep = (...texts: ReadonlyArray<string>) => {
+    const secrets = new Redaction.Secrets();
+    for (const text of texts) secrets.keep(text);
+    return secrets;
+  };
+  const neverPrinted = (
+    thrown: unknown,
+    secrets: Redaction.Secrets,
+    texts: ReadonlyArray<string>,
+  ) => {
+    let scrubbed: unknown;
+    expect(() => {
+      scrubbed = Redaction.failure(thrown, secrets);
+    }).not.toThrow();
+    const printed = everyPrinter(scrubbed);
+    for (const text of texts) expect(printed).not.toContain(text);
+    return scrubbed;
+  };
+
+  it.each([
+    ["a newline", `${causeMarker}\nline`],
+    ["quotes and a backtick", `${causeMarker}'"\``],
+    ["a backslash", `${causeMarker}\\path`],
+  ] as const)(
+    "scrubs a secret holding %s as the inspector escapes it",
+    (_, secret) => {
+      const escaped = pipe(Util.inspect(secret), Str.slice(1, -1));
+      neverPrinted(
+        new Error("refused", { cause: new Holder(secret) }),
+        keep(secret),
+        [secret, escaped],
+      );
+    },
+  );
+
+  it("scrubs a long multi-line secret the inspector would split at its default line width", () => {
+    const secret = `${causeMarker}\n${pipe("x", Str.repeat(120))}`;
+    neverPrinted(
+      new Error("refused", { cause: new Holder(secret) }),
+      keep(secret),
+      [causeMarker],
+    );
+  });
+
+  it("scrubs a class instance with an own getter that returns the secret", () => {
+    neverPrinted(
+      new Error("refused", { cause: new OwnGetter(causeMarker) }),
+      keep(causeMarker),
+      [causeMarker],
+    );
+  });
+
+  it.each([
+    ["thrown bare", () => loudError(causeMarker)],
+    [
+      "as a cause",
+      () => new Error("refused", { cause: loudError(causeMarker) }),
+    ],
+  ] as const)(
+    "scrubs an error whose prototype message getter returns the secret, %s",
+    (_, thrown) => {
+      const scrubbed = neverPrinted(thrown(), keep(causeMarker), [causeMarker]);
+      expect(String(scrubbed)).not.toContain(causeMarker);
+    },
+  );
+
+  it.each([
+    [
+      "a plain object",
+      () => ({
+        get boom(): never {
+          throw new Error("cannot read");
+        },
+      }),
+    ],
+    [
+      "an error",
+      () =>
+        Object.defineProperty(new Error("refused"), "boom", {
+          get: () => {
+            throw new Error("cannot read");
+          },
+        }),
+    ],
+    [
+      "an array",
+      () =>
+        Object.defineProperty(["plain"], "boom", {
+          get: () => {
+            throw new Error("cannot read");
+          },
+        }),
+    ],
+    [
+      "a revoked proxy",
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      },
+    ],
+  ] as const)(
+    "replaces %s it cannot read by the marker, as a cause and thrown bare, and throws nothing",
+    (_, value) => {
+      const asCause = neverPrinted(
+        new Error("refused", { cause: value() }),
+        keep(causeMarker),
+        [],
+      ) as { readonly cause?: unknown };
+      expect(asCause.cause).toBe(Redaction.marker);
+      expect(neverPrinted(value(), keep(causeMarker), [])).toBe(
+        Redaction.marker,
+      );
+    },
+  );
+
+  it.each([
+    ["a Buffer", () => Buffer.from(causeMarker)],
+    ["a Uint8Array", () => new TextEncoder().encode(causeMarker)],
+  ] as const)(
+    "replaces %s holding the secret's bytes by the marker, as a cause and thrown bare",
+    (_, bytes) => {
+      const asCause = neverPrinted(
+        new Error("refused", { cause: bytes() }),
+        keep(causeMarker),
+        [causeMarker],
+      ) as { readonly cause?: unknown };
+      expect(asCause.cause).toBe(Redaction.marker);
+      expect(neverPrinted(bytes(), keep(causeMarker), [causeMarker])).toBe(
+        Redaction.marker,
+      );
+    },
+  );
+
+  it.each([
+    ["a string key", () => ({ [causeMarker]: "plain" })],
+    ["a symbol key's description", () => ({ [Symbol(causeMarker)]: "plain" })],
+    ["a symbol value's description", () => ({ held: Symbol(causeMarker) })],
+  ] as const)("replaces a value holding the secret in %s", (_, value) => {
+    neverPrinted(new Error("refused", { cause: value() }), keep(causeMarker), [
+      causeMarker,
+    ]);
+    neverPrinted(value(), keep(causeMarker), [causeMarker]);
+  });
+
+  it.each([
+    ["a WeakMap entry", () => new WeakMap([[{}, causeMarker]])],
+    [
+      "a plain object's custom inspector",
+      () => ({ [Util.inspect.custom]: () => causeMarker }),
+    ],
+    [
+      "an error's custom inspector",
+      () =>
+        Object.assign(new Error("refused"), {
+          [Util.inspect.custom]: () => causeMarker,
+        }),
+    ],
+    [
+      "a DOMException",
+      () => new DOMException(`refused ${causeMarker}`, "AbortError"),
+    ],
+  ] as const)("scrubs %s, and the scrubbed report prints", (_, value) => {
+    const scrubbed = neverPrinted(
+      new Error("refused", { cause: value() }),
+      keep(causeMarker),
+      [causeMarker],
+    );
+    expect(() =>
+      String((scrubbed as { readonly cause?: unknown }).cause),
+    ).not.toThrow();
+  });
+});

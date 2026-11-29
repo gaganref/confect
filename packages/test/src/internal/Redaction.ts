@@ -935,17 +935,26 @@ export const scrubJson = (json: JSONValue, secrets: Secrets): JSONValue =>
   backstop(json, secrets.searchable(), () => marker);
 
 /**
- * `text` with every kept secret, raw or as it appears inside a JSON string,
- * replaced by the marker.
+ * `text` with every kept secret, raw, as it appears inside a JSON string or as
+ * Node's inspector escapes it inside a quoted string, replaced by the marker.
  */
 export const scrubText = (text: string, secrets: Secrets): string =>
   Arr.reduce(secrets.searchable(), text, (scrubbed, secret) => {
     const escaped = pipe(Json.stringify(secret), Str.slice(1, -1));
+    const inspected = pipe(
+      Util.inspect(secret, {
+        maxStringLength: Infinity,
+        breakLength: Infinity,
+      }),
+      Str.slice(1, -1),
+    );
     return pipe(
       scrubbed,
       Str.split(secret),
       Arr.join(marker),
       Str.split(escaped),
+      Arr.join(marker),
+      Str.split(inspected),
       Arr.join(marker),
     );
   });
@@ -979,8 +988,16 @@ const printLimits = {
  * `[Circular]`. It answers the constructor names a cut at the depth limit would
  * print as `[Name]`, or `undefined` past a limit.
  */
-const printsWithin = (root: object): ReadonlySet<string> | undefined => {
+const printsWithin = (
+  root: object,
+):
+  | {
+      readonly names: ReadonlySet<string>;
+      readonly bytes: ReadonlyArray<Uint8Array>;
+    }
+  | undefined => {
   const names = new Set<string>(["Object", "Array"]);
+  const bytes: Array<Uint8Array> = [];
   let values = 0;
   const path = new Set<object>();
   const within = (value: unknown, depth: number): boolean => {
@@ -994,16 +1011,21 @@ const printsWithin = (root: object): ReadonlySet<string> | undefined => {
       .constructor?.name;
     if (typeof name === "string") names.add(name);
     const entries: Array<unknown> = [];
-    if (ArrayBuffer.isView(value) || Arr.isArray(value)) {
-      const length = (value as { readonly length: number }).length;
-      if (length > printLimits.entries) return false;
-    }
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+      if (value.byteLength > printLimits.entries) return false;
+      bytes.push(
+        value instanceof ArrayBuffer
+          ? new Uint8Array(value)
+          : new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+      );
+    } else if (Arr.isArray(value) && value.length > printLimits.entries)
+      return false;
     if (value instanceof Map || value instanceof Set) {
       if (value.size > printLimits.entries) return false;
       for (const entry of value instanceof Map ? value : value.values())
         entries.push(entry);
     }
-    if (!ArrayBuffer.isView(value))
+    if (!ArrayBuffer.isView(value) && !(value instanceof ArrayBuffer))
       for (const key of Reflect.ownKeys(value)) {
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
         if (descriptor !== undefined && "value" in descriptor)
@@ -1014,7 +1036,7 @@ const printsWithin = (root: object): ReadonlySet<string> | undefined => {
     path.delete(value);
     return inside;
   };
-  return within(root, 0) ? names : undefined;
+  return within(root, 0) ? { names, bytes } : undefined;
 };
 
 /**
@@ -1087,6 +1109,12 @@ type Judgement =
   | { readonly kind: "marker" };
 
 /**
+ * What the kit makes of any object it reaches: a judgement of a value it cannot
+ * copy, or `copy`, an error, array or plain object it copies field by field.
+ */
+type Verdict = Judgement | { readonly kind: "copy" };
+
+/**
  * Judges `value` by the union of what the printers a failure reaches show of
  * it: Node's inspector within `printLimits`, hidden properties included, as a
  * runner prints a report's fields; `String(value)`, as `Cause.pretty` prints a
@@ -1095,8 +1123,20 @@ type Judgement =
  */
 const judge = (value: object, secrets: Secrets): Judgement => {
   try {
-    const names = printsWithin(value);
-    if (names === undefined) return { kind: "marker" };
+    const walked = printsWithin(value);
+    if (walked === undefined) return { kind: "marker" };
+    const { names, bytes } = walked;
+    // The inspector prints bytes as hex, so a secret's UTF-8 bytes are looked
+    // for in the bytes themselves.
+    const needles = Arr.map(secrets.searchable(), (secret) =>
+      utf8.encode(secret),
+    );
+    if (
+      Arr.some(bytes, (held) =>
+        Arr.some(needles, (needle) => holds(held, needle)),
+      )
+    )
+      return { kind: "marker" };
     const printed = Util.inspect(value, {
       depth: printLimits.depth,
       maxArrayLength: printLimits.entries,
@@ -1128,14 +1168,44 @@ const judge = (value: object, secrets: Secrets): Judgement => {
  * `thrown` itself, in which a printer a failure reaches shows a kept secret,
  * such as the Effect `Cause` a Confect function's defect carries, comes back as
  * its printed text with every kept secret replaced, so a scrubbed `cause` that
- * was a `Cause` is then a string. One that cannot be printed within the limits
- * comes back as the marker. `thrown` is never changed, so a subscription that
+ * was a `Cause` is then a string. So does an error or plain object with a
+ * custom inspector, and an error whose own prototypes define a `message` or
+ * `stack` getter, as `DOMException` does. A value comes back as the marker when
+ * it cannot be printed within the limits, when its bytes hold a kept secret's
+ * UTF-8 bytes, when a key or a symbol's description holds a kept secret, or
+ * when reading it throws, as a throwing getter or a revoked proxy does, so the
+ * scrubbing never throws. `thrown` is never changed, so a subscription that
  * keeps the raw error compares it as it was.
+ *
+ * It is a tripwire for what honest test code throws, not a guard against a
+ * forged object: a getter, proxy or custom inspector that answers differently
+ * when the kit reads it than when a printer later does is review's to catch.
  */
 export const failure = (thrown: unknown, secrets: Secrets): unknown => {
   if (secrets.searchable().length === 0) return thrown;
-  const copyable = (value: object) =>
-    Arr.isArray(value) || value instanceof Error || isPlainObject(value);
+  const shows = (text: string) => scrubText(text, secrets) !== text;
+  // A key, or a symbol's description, that holds a kept secret cannot be
+  // scrubbed in place, so the value holding it is replaced whole.
+  const secretKey = (key: string | symbol) =>
+    shows(typeof key === "string" ? key : (key.description ?? ""));
+  // What it cannot copy field by field: anything but an array, a plain object
+  // or an error, and an error or plain object whose printing is its own, by a
+  // custom inspector, or a `message` or `stack` getter on an error's own
+  // prototypes, as `DOMException` reads its message from an internal slot.
+  const copyable = (value: object) => {
+    if (Util.inspect.custom in value) return false;
+    if (Arr.isArray(value) || isPlainObject(value)) return true;
+    if (!(value instanceof Error)) return false;
+    for (
+      let owner: object | null = Object.getPrototypeOf(value) as object | null;
+      owner !== null && owner !== Error.prototype;
+      owner = Object.getPrototypeOf(owner) as object | null
+    )
+      for (const key of ["message", "stack"])
+        if (Object.getOwnPropertyDescriptor(owner, key)?.get !== undefined)
+          return false;
+    return true;
+  };
   const field = (value: object, key: string | symbol) => {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
     return {
@@ -1145,82 +1215,103 @@ export const failure = (thrown: unknown, secrets: Secrets): unknown => {
   };
   // A value it cannot copy, such as an Effect `Cause`, a class instance, a
   // `Map` or a `Set`, is judged once, by what the printers a failure reaches
-  // show of it.
-  const judged = new Map<object, Judgement>();
-  const judgement = (value: object): Judgement => {
-    let found = judged.get(value);
+  // show of it. A value whose handling throws, such as one with a throwing
+  // getter or a revoked proxy, is replaced by the marker, so nothing throws out
+  // of the scrubbing.
+  const verdicts = new Map<object, Verdict>();
+  const verdict = (value: object): Verdict => {
+    let found = verdicts.get(value);
     if (found === undefined) {
-      found = judge(value, secrets);
-      judged.set(value, found);
+      try {
+        found = copyable(value)
+          ? Arr.some(Reflect.ownKeys(value), secretKey)
+            ? { kind: "marker" }
+            : { kind: "copy" }
+          : judge(value, secrets);
+      } catch {
+        found = { kind: "marker" };
+      }
+      verdicts.set(value, found);
     }
     return found;
   };
   // First find whether anything reachable holds a kept secret. Every object is
-  // visited once, so a cycle ends.
+  // visited once, so a cycle ends and a shared value is judged once.
   const visited = new Set<object>();
   const holdsSecret = (value: unknown): boolean => {
-    if (typeof value === "string") return scrubText(value, secrets) !== value;
+    if (typeof value === "string") return shows(value);
+    if (typeof value === "symbol") return shows(value.description ?? "");
     if (typeof value !== "object" || value === null) return false;
     if (visited.has(value)) return false;
-    if (!copyable(value)) return judgement(value).kind !== "clean";
     visited.add(value);
-    return Arr.some(Reflect.ownKeys(value), (key) =>
-      holdsSecret(field(value, key).raw),
-    );
+    const found = verdict(value);
+    if (found.kind !== "copy") return found.kind !== "clean";
+    try {
+      return Arr.some(Reflect.ownKeys(value), (key) =>
+        holdsSecret(field(value, key).raw),
+      );
+    } catch {
+      verdicts.set(value, { kind: "marker" });
+      return true;
+    }
   };
   if (!holdsSecret(thrown)) return thrown;
   // Then copy every reachable error, array and plain object. Each copy is
   // registered before its fields are walked, so a cycle that leads back to it
-  // reaches the copy, never the raw value. A value it cannot copy whose printed
-  // text holds a kept secret is replaced by that text scrubbed, and one the
-  // inspector cannot print by the marker, so the caller's value is never
-  // changed and never reaches the report.
+  // reaches the copy, never the raw value. A value it cannot copy whose
+  // printers show a kept secret is replaced by its printed text scrubbed, and
+  // one it cannot judge by the marker, so the caller's value is never changed
+  // and never reaches the report.
   const copies = new Map<object, unknown>();
   const copy = (value: unknown): unknown => {
     if (typeof value === "string") return scrubText(value, secrets);
+    if (typeof value === "symbol")
+      return shows(value.description ?? "") ? marker : value;
     if (typeof value !== "object" || value === null) return value;
     if (copies.has(value)) return copies.get(value);
-    if (!copyable(value)) {
-      const verdict = judgement(value);
-      return verdict.kind === "clean"
-        ? value
-        : verdict.kind === "text"
-          ? verdict.text
-          : marker;
-    }
-    if (Arr.isArray(value)) {
-      // The copy is registered first, so a cycle through it reaches the copy.
-      // Its entries and its own other properties, such as a `code`, are copied.
-      const items: Array<unknown> = [];
-      copies.set(value, items);
-      for (const key of Reflect.ownKeys(value)) {
-        if (key === "length") continue;
-        const { raw, enumerable } = field(value, key);
-        if (typeof key === "string" && /^(0|[1-9][0-9]*)$/.test(key))
-          items[Number(key)] = copy(raw);
-        else
-          Object.defineProperty(items, key, {
-            value: copy(raw),
-            writable: true,
-            enumerable,
-            configurable: true,
-          });
+    const found = verdict(value);
+    if (found.kind === "marker") return marker;
+    if (found.kind === "text") return found.text;
+    if (found.kind === "clean") return value;
+    try {
+      if (Arr.isArray(value)) {
+        // The copy is registered first, so a cycle through it reaches the
+        // copy. Its entries and its own other properties, such as a `code`,
+        // are copied.
+        const items: Array<unknown> = [];
+        copies.set(value, items);
+        for (const key of Reflect.ownKeys(value)) {
+          if (key === "length") continue;
+          const { raw, enumerable } = field(value, key);
+          if (typeof key === "string" && /^(0|[1-9][0-9]*)$/.test(key))
+            items[Number(key)] = copy(raw);
+          else
+            Object.defineProperty(items, key, {
+              value: copy(raw),
+              writable: true,
+              enumerable,
+              configurable: true,
+            });
+        }
+        items.length = value.length;
+        return items;
       }
-      items.length = value.length;
-      return items;
+      const target: object = Object.create(Object.getPrototypeOf(value));
+      copies.set(value, target);
+      for (const key of Reflect.ownKeys(value)) {
+        const { raw, enumerable } = field(value, key);
+        Object.defineProperty(target, key, {
+          value: copy(raw),
+          writable: true,
+          enumerable,
+          configurable: true,
+        });
+      }
+      return target;
+    } catch {
+      copies.set(value, marker);
+      return marker;
     }
-    const target: object = Object.create(Object.getPrototypeOf(value));
-    copies.set(value, target);
-    for (const key of Reflect.ownKeys(value)) {
-      const { raw, enumerable } = field(value, key);
-      Object.defineProperty(target, key, {
-        value: copy(raw),
-        writable: true,
-        enumerable,
-        configurable: true,
-      });
-    }
-    return target;
   };
   return copy(thrown);
 };
