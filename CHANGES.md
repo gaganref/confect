@@ -535,6 +535,49 @@ kept secret number gives its decimal text, and a document's system fields give
 none. A union's members are chosen by their wire node. Changeset:
 `secret-walks-encoding.md`. Upstream: Unrecorded.
 
+## A failure that shows a secret is replaced whole
+
+The test kit's scrubbing of a failure copied its errors, arrays and plain
+objects with every kept secret replaced, but passed any other value through as
+it was. A Confect function's defect reaches the kit as an `Error` whose `cause`
+is the Effect `Cause`, so a report printed the secret inside it, as `[cause]:
+Cause([Die(Error: … <value>)])`. Copying field by field could not close this,
+since each printer reads a value its own way.
+
+A failure is now judged once, as a whole, by the printers a failure reaches.
+These are Node's inspector, hidden properties included and on one line; vitest's
+own error serializer, `serializeValue`; vitest's diff printer, pretty-format of
+`actual` and `expected` for each link of the `cause` chain `processError` diffs;
+`String(thrown)`; and Effect's report of the failure as a defect, which also
+renders each `Cause` on its `cause` chain. `@confect/test` now depends on
+`@vitest/utils` and `@vitest/pretty-format` 5.1.0 for vitest's printers. A kept
+secret is searched for raw; JSON-escaped; as the inspector escapes it in each of
+its three quote styles; as pretty-format escapes it; RegExp-escaped; and as the
+inspector prints its UTF-8 bytes. Each escaped form, C1 controls and lone
+surrogates included, comes from the escaper itself.
+
+The inspector and the diff printer print within 8 levels, four times Node's
+default of 2 and below the diff's own 20; 1,000 entries, ten times Node's 100;
+and 100,000 characters, ten times Node's 10,000. Each prints twice, the second
+time with every limit one higher, and a difference means the first was cut. A
+`Buffer` the inspector cuts past its first fifty bytes counts as cut too.
+
+A failure no printer shows a secret in keeps its identity. Any other is replaced
+by `new Error("[redacted]")` named after it, or `Error` when its name shows a
+secret, with the stack `<name>: [redacted]`. So is a failure that a limit cuts
+or a printer throws on, though it may hold no secret, so the scrubbing never
+throws. A thrown string that shows a secret becomes `"[redacted]"`.
+
+The cost: a product test sees only the name and the marker of a failure that
+held a secret, and `instanceof`, a `Cause` on `cause` and a match on its fields
+no longer apply to it. A failed cron run's error that held one is
+`"[redacted]"`, and a refused call's report no longer shows its plain fields
+beside the marker. The caller's error is never changed. The kit does not decode
+bytes in an array wider than one byte, and a getter or proxy that answers the
+kit differently than it later answers a runner, or a prototype changed after the
+failure was judged, is a forged value left to review. Changeset:
+`failure-scrubs-uncopied-values.md`. Upstream: Unrecorded.
+
 ## Test kernel snapshots
 
 The kernel exports its committed state as snapshot bytes and restores them into

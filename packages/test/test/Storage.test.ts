@@ -649,7 +649,7 @@ describe("storage redaction", () => {
   );
 
   it.effect(
-    "a failure report marks a declared secret beside a storage ID and leaves the ID as it is",
+    "a failure report replaces a failure holding a declared secret beside a storage ID by the marker",
     () =>
       Effect.gen(function* () {
         const t = redactedWorld();
@@ -660,9 +660,7 @@ describe("storage redaction", () => {
             (error: unknown) => (error as Error).message,
           ),
         );
-        expect(report).not.toContain(canary);
-        expect(report).toContain(Redaction.marker);
-        expect(report).toContain(file);
+        expect(report).toBe(Redaction.marker);
       }),
   );
 });

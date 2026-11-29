@@ -1,3 +1,7 @@
+import * as Util from "node:util";
+import { format } from "@vitest/pretty-format";
+import { getDefaultFormatOptions } from "@vitest/utils/diff";
+import { serializeValue } from "@vitest/utils/serialize";
 import * as SecretSchema from "@confect/core/SecretSchema";
 import * as DatabaseSchema from "@confect/server/DatabaseSchema";
 import {
@@ -7,6 +11,7 @@ import {
   type JSONValue,
   type Value,
 } from "convex/values";
+import * as Cause from "effect/Cause";
 import * as Result from "effect/Result";
 import type * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
@@ -934,98 +939,280 @@ export const scrubJson = (json: JSONValue, secrets: Secrets): JSONValue =>
   backstop(json, secrets.searchable(), () => marker);
 
 /**
- * `text` with every kept secret, raw or as it appears inside a JSON string,
- * replaced by the marker.
+ * `secret` inside a RegExp's source, as the engine escapes it, or with `/`
+ * escaped when it is no valid pattern.
  */
-export const scrubText = (text: string, secrets: Secrets): string =>
-  Arr.reduce(secrets.searchable(), text, (scrubbed, secret) => {
-    const escaped = pipe(Json.stringify(secret), Str.slice(1, -1));
-    return pipe(
-      scrubbed,
-      Str.split(secret),
-      Arr.join(marker),
-      Str.split(escaped),
-      Arr.join(marker),
-    );
-  });
-
-const isPlainObject = (value: object): boolean =>
-  Object.getPrototypeOf(value) === Object.prototype ||
-  Object.getPrototypeOf(value) === null;
+const sourceOf = (secret: string): string => {
+  try {
+    return new RegExp(secret, "u").source;
+  } catch {
+    return pipe(secret, Str.replaceAll("/", "\\/"));
+  }
+};
 
 /**
- * A failure report for `thrown`, whatever was thrown: every kept secret in its
- * text, its data and its causes marked. When nothing needs marking it is
- * `thrown` itself. Otherwise it is a copy with the same prototype and fields,
- * so its class and tag still read the same. `thrown` is never changed, so a
- * subscription that keeps the raw error compares it as it was.
+ * Every form in which a printer a failure reaches writes `secret`: raw; inside
+ * a JSON string; as Node's inspector escapes it inside each of its three quote
+ * styles; as pretty-format writes it for vitest's diff, with only `"` and `\`
+ * escaped; and inside a RegExp's source, with `/` and line ends escaped. C1
+ * controls and lone surrogates are escaped as each escaper writes them, since
+ * each form comes from the escaper itself: the inspector quotes with `'` unless
+ * the text holds one, then `"`, then a backtick, and when the text holds all
+ * three it quotes with `'` and escapes each one inside.
+ */
+const formsOf = (secret: string): ReadonlyArray<string> => {
+  const quoted = (text: string) =>
+    Util.inspect(text, { maxStringLength: Infinity, breakLength: Infinity });
+  const forms = [
+    secret,
+    pipe(Json.stringify(secret), Str.slice(1, -1)),
+    pipe(quoted(`${secret}'"\``), Str.slice(1, -5)),
+    pipe(format(secret, getDefaultFormatOptions()), Str.slice(1, -1)),
+    sourceOf(secret),
+  ];
+  if (!pipe(secret, Str.includes('"')))
+    forms.push(pipe(quoted(`'${secret}`), Str.slice(2, -1)));
+  if (!pipe(secret, Str.includes("`")))
+    forms.push(pipe(quoted(`'"${secret}`), Str.slice(3, -1)));
+  return [...new Set(forms)];
+};
+
+/**
+ * Every form in which Node's inspector prints `secret`'s UTF-8 bytes, matched
+ * against its text with each run of whitespace read as one space, since it pads
+ * a long array's entries into columns: hex, as in a `Buffer` or an
+ * `ArrayBuffer`'s contents, and unsigned and signed decimals, as in a
+ * `Uint8Array` and an `Int8Array`.
+ */
+const byteFormsOf = (secret: string): ReadonlyArray<string> => {
+  const bytes = [...utf8.encode(secret)];
+  return [
+    Arr.join(
+      Arr.map(bytes, (byte) => pipe(byte.toString(16), Str.padStart(2, "0"))),
+      " ",
+    ),
+    Arr.join(Arr.map(bytes, String), ", "),
+    Arr.join(
+      Arr.map(bytes, (byte) => String(byte > 127 ? byte - 256 : byte)),
+      ", ",
+    ),
+  ];
+};
+
+/**
+ * What the kit searches a printed failure for, worked out once per failure:
+ * every kept secret's forms and the forms of its bytes.
+ */
+interface Needles {
+  readonly forms: ReadonlyArray<string>;
+  readonly bytes: ReadonlyArray<string>;
+}
+
+const needlesOf = (secrets: Secrets): Needles => {
+  const searchable = secrets.searchable();
+  return {
+    forms: Arr.flatMap(searchable, formsOf),
+    bytes: Arr.flatMap(searchable, byteFormsOf),
+  };
+};
+
+/**
+ * Whether `text` shows a kept secret in any form a printer writes it, its bytes
+ * included.
+ */
+const shows = (text: string, needles: Needles): boolean => {
+  if (Arr.some(needles.forms, (form) => pipe(text, Str.includes(form))))
+    return true;
+  const spaced = pipe(text, Str.replace(/\s+/gu, " "));
+  return Arr.some(needles.bytes, (form) => pipe(spaced, Str.includes(form)));
+};
+
+/**
+ * The limits within which the kit prints a failure: 8 levels of nesting, four
+ * times Node's default of 2; 1,000 entries, ten times its default of 100; and
+ * 100,000 characters, ten times its default of 10,000. vitest's diff printer is
+ * held to the same 8 levels, where its own default is 20.
+ */
+const limits = {
+  depth: 8,
+  entries: 1_000,
+  characters: 100_000,
+} as const;
+
+/**
+ * `value` as Node's inspector prints it within `limits` raised by `beyond`,
+ * hidden properties included and on one line.
+ */
+const inspected = (value: unknown, beyond: number): string =>
+  Util.inspect(value, {
+    depth: limits.depth + beyond,
+    maxArrayLength: limits.entries + beyond,
+    maxStringLength: limits.characters + beyond,
+    showHidden: true,
+    breakLength: Infinity,
+  });
+
+/**
+ * Every key and leaf of what vitest's own error serializer makes of `value`, as
+ * its reporter receives it from a worker. The serializer keeps a cycle as a
+ * cycle, so its result is read once per object rather than stringified.
+ */
+const serialized = (value: unknown): ReadonlyArray<string> => {
+  const texts: Array<string> = [];
+  const seen = new Set<object>();
+  const read = (node: unknown): void => {
+    if (typeof node === "string") texts.push(node);
+    else if (typeof node !== "object" || node === null)
+      texts.push(String(node));
+    else if (!seen.has(node)) {
+      seen.add(node);
+      for (const [key, item] of Rec.toEntries(
+        node as Record<string, unknown>,
+      )) {
+        texts.push(key);
+        read(item);
+      }
+    }
+  };
+  read(serializeValue(value));
+  return texts;
+};
+
+/**
+ * What vitest's `processError` adds for each link of `thrown`'s `cause` chain
+ * it diffs, one with `showDiff`, or with `actual` and `expected` both defined:
+ * each of the two as pretty-format prints it, at `limits.depth` raised by
+ * `beyond`. The diff it also prints is made of these same lines. It reads the
+ * chain and never writes it.
+ */
+const diffed = (thrown: unknown, beyond: number): ReadonlyArray<string> => {
+  const options = { maxDepth: limits.depth + beyond };
+  const texts: Array<string> = [];
+  const seen = new Set<object>();
+  for (
+    let link: unknown = thrown;
+    typeof link === "object" && link !== null && !seen.has(link);
+    link = (link as { readonly cause?: unknown }).cause
+  ) {
+    seen.add(link);
+    const { showDiff, actual, expected } = link as {
+      readonly showDiff?: unknown;
+      readonly actual?: unknown;
+      readonly expected?: unknown;
+    };
+    if (
+      showDiff === true ||
+      (showDiff === undefined && actual !== undefined && expected !== undefined)
+    )
+      texts.push(
+        format(expected, getDefaultFormatOptions(options)),
+        format(actual, getDefaultFormatOptions(options)),
+      );
+  }
+  return texts;
+};
+
+/**
+ * Whether a printer a failure reaches shows a kept secret in `thrown`, or the
+ * kit cannot tell. The printers are Node's inspector, as a runner prints a
+ * report; vitest's own serializer, which reads getters and `toJSON`; vitest's
+ * diff printer, for each link it diffs; `String(thrown)`; and Effect's report
+ * of it as a defect, `Cause.pretty(Cause.die(thrown))`, as an Effect test that
+ * fails with it prints, which also renders each `Cause` on its `cause` chain.
+ * The inspector and the diff printer each print twice, the second time with
+ * every limit one higher, and a difference means the first was cut, as does a
+ * `Buffer` the inspector cuts past its first fifty bytes. A cut, or a printer
+ * that throws, answers yes.
+ */
+const showsSecret = (thrown: unknown, needles: Needles): boolean => {
+  try {
+    const printed = inspected(thrown, 0);
+    const diffs = diffed(thrown, 0);
+    if (
+      inspected(thrown, 1) !== printed ||
+      /\.\.\. \d+ more bytes?>/u.test(printed) ||
+      Json.stringify(diffed(thrown, 1)) !== Json.stringify(diffs)
+    )
+      return true;
+    return Arr.some(
+      [
+        printed,
+        ...diffs,
+        String(thrown),
+        Cause.pretty(Cause.die(thrown)),
+        ...serialized(thrown),
+      ],
+      (text) => shows(text, needles),
+    );
+  } catch {
+    return true;
+  }
+};
+
+/**
+ * The name a replacement carries: `thrown`'s own when it is a string that shows
+ * no kept secret, otherwise `Error`.
+ */
+const nameOf = (thrown: unknown, needles: Needles): string => {
+  try {
+    const name: unknown =
+      typeof thrown === "object" && thrown !== null
+        ? (thrown as { readonly name?: unknown }).name
+        : undefined;
+    return typeof name === "string" && !shows(name, needles) ? name : "Error";
+  } catch {
+    return "Error";
+  }
+};
+
+/**
+ * A failure report for `thrown`, whatever was thrown, judged once by what the
+ * printers a failure reaches show of it.
+ *
+ * - The printers are Node's inspector, hidden properties included, on one line
+ *   and within `limits` (8 levels, 1,000 entries, 100,000 characters); vitest's
+ *   own error serializer, `serializeValue` from `@vitest/utils/serialize`,
+ *   which runs getters and `toJSON`; vitest's diff printer, pretty-format of
+ *   `actual` and `expected` for each link of the `cause` chain `processError`
+ *   diffs, within the same 8 levels; `String(thrown)`; and Effect's report of
+ *   `thrown` as a defect, which also renders each Effect `Cause` on its `cause`
+ *   chain, as a Confect function's defect carries one.
+ * - A kept secret is searched for raw; JSON-escaped; as the inspector escapes it
+ *   in each of its three quote styles; as pretty-format escapes it;
+ *   RegExp-escaped; and as the inspector prints its UTF-8 bytes in a `Buffer`,
+ *   an `ArrayBuffer`, a `DataView`, a `Uint8Array` or an `Int8Array`. Each
+ *   escaped form, C1 controls and lone surrogates included, comes from the
+ *   escaper itself.
+ * - When no printer shows one, the report is `thrown` itself.
+ * - When one does, the report is `new Error("[redacted]")` named after `thrown`,
+ *   or `Error` when its name is not a string or shows a kept secret, with the
+ *   stack `<name>: [redacted]`. It carries no printed text, no `cause` and no
+ *   fields, so a product test sees only the name and the marker, and
+ *   `instanceof`, a `Cause` on `cause` and a match on its fields no longer
+ *   apply.
+ * - A failure the inspector or the diff printer cuts at a limit, and one a
+ *   printer throws on, as a throwing getter or a revoked proxy makes one, is
+ *   replaced the same way, though it may hold no secret. So the scrubbing never
+ *   throws.
+ * - A thrown string that shows a kept secret becomes `"[redacted]"`, and a clean
+ *   one is kept.
+ *
+ * `thrown` is never changed, so a subscription that keeps the raw error
+ * compares it as it was. This is a tripwire for what honest test code throws,
+ * not a guard against a forged value: a getter or proxy that answers the kit
+ * differently than it later answers a runner, or a prototype changed after the
+ * failure was judged, is review's to catch. Bytes in an array wider than one
+ * byte, which the inspector prints as larger numbers, are not decoded.
  */
 export const failure = (thrown: unknown, secrets: Secrets): unknown => {
   if (secrets.searchable().length === 0) return thrown;
-  const copyable = (value: object) =>
-    Arr.isArray(value) || value instanceof Error || isPlainObject(value);
-  const field = (value: object, key: string | symbol) => {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
-    return {
-      raw: "value" in descriptor ? descriptor.value : Reflect.get(value, key),
-      enumerable: descriptor.enumerable ?? false,
-    };
-  };
-  // First find whether anything reachable holds a kept secret. Every object is
-  // visited once, so a cycle ends.
-  const visited = new Set<object>();
-  const holdsSecret = (value: unknown): boolean => {
-    if (typeof value === "string") return scrubText(value, secrets) !== value;
-    if (typeof value !== "object" || value === null) return false;
-    if (visited.has(value) || !copyable(value)) return false;
-    visited.add(value);
-    return Arr.some(Reflect.ownKeys(value), (key) =>
-      holdsSecret(field(value, key).raw),
-    );
-  };
-  if (!holdsSecret(thrown)) return thrown;
-  // Then copy every reachable error, array and plain object. Each copy is
-  // registered before its fields are walked, so a cycle that leads back to it
-  // reaches the copy, never the raw value.
-  const copies = new Map<object, unknown>();
-  const copy = (value: unknown): unknown => {
-    if (typeof value === "string") return scrubText(value, secrets);
-    if (typeof value !== "object" || value === null) return value;
-    if (copies.has(value)) return copies.get(value);
-    if (!copyable(value)) return value;
-    if (Arr.isArray(value)) {
-      // The copy is registered first, so a cycle through it reaches the copy.
-      // Its entries and its own other properties, such as a `code`, are copied.
-      const items: Array<unknown> = [];
-      copies.set(value, items);
-      for (const key of Reflect.ownKeys(value)) {
-        if (key === "length") continue;
-        const { raw, enumerable } = field(value, key);
-        if (typeof key === "string" && /^(0|[1-9][0-9]*)$/.test(key))
-          items[Number(key)] = copy(raw);
-        else
-          Object.defineProperty(items, key, {
-            value: copy(raw),
-            writable: true,
-            enumerable,
-            configurable: true,
-          });
-      }
-      items.length = value.length;
-      return items;
-    }
-    const target: object = Object.create(Object.getPrototypeOf(value));
-    copies.set(value, target);
-    for (const key of Reflect.ownKeys(value)) {
-      const { raw, enumerable } = field(value, key);
-      Object.defineProperty(target, key, {
-        value: copy(raw),
-        writable: true,
-        enumerable,
-        configurable: true,
-      });
-    }
-    return target;
-  };
-  return copy(thrown);
+  const needles = needlesOf(secrets);
+  if (typeof thrown === "string")
+    return shows(thrown, needles) ? marker : thrown;
+  if (!showsSecret(thrown, needles)) return thrown;
+  const name = nameOf(thrown, needles);
+  const replacement = new Error(marker);
+  replacement.name = name;
+  replacement.stack = `${name}: ${marker}`;
+  return replacement;
 };

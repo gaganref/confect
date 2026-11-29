@@ -9,7 +9,9 @@
   "dependencies": {
     "@babel/parser": "7.28.5",
     "@noble/curves": "2.4.0",
-    "@noble/hashes": "2.4.0"
+    "@noble/hashes": "2.4.0",
+    "@vitest/pretty-format": "5.1.0",
+    "@vitest/utils": "5.1.0"
   },
   "devDependencies": {
     "@convex-dev/workflow": "0.4.10",

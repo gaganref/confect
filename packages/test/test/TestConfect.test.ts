@@ -524,7 +524,7 @@ it.effect(
         );
         assertIs(exit, Exit.isFailure);
         const report = Cause.pretty(exit.cause);
-        expect(report).toContain("the stored key is [redacted]");
+        expect(report).toContain("Error: [redacted]");
         expect(report).not.toContain(vaultCanary);
       }).pipe(Effect.provideContext(services11));
     }).pipe(Effect.scoped),
@@ -600,8 +600,25 @@ it.effect(
         assertIs(exit, Exit.isFailure);
         const report = Cause.pretty(exit.cause);
         expect(report).not.toContain(formsCanary);
-        expect(report).toContain("[redacted]");
-        expect(report).toContain("a plain label");
+        expect(report).toContain("Error: [redacted]");
+        const labelled = yield* Effect.exit(
+          test.run(
+            withCtx((ctx) =>
+              ctx.db
+                .query("forms")
+                .first()
+                .then((row) => {
+                  throw new Error(
+                    `the stored label is ${row!["label"] as string}`,
+                  );
+                }),
+            ),
+          ),
+        );
+        assertIs(labelled, Exit.isFailure);
+        expect(Cause.pretty(labelled.cause)).toContain(
+          "the stored label is a plain label",
+        );
       }).pipe(Effect.provideContext(services));
     }).pipe(Effect.scoped),
 );
@@ -656,7 +673,7 @@ it.effect(
         );
         assertIs(exit, Exit.isFailure);
         const report = Cause.pretty(exit.cause);
-        expect(report).toContain("the stored token is [redacted]");
+        expect(report).toContain("Error: [redacted]");
         expect(report).not.toContain(hookCanary);
       }).pipe(Effect.provideContext(services10));
     }).pipe(Effect.scoped),

@@ -735,6 +735,12 @@ importers:
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
+      '@vitest/pretty-format':
+        specifier: 5.1.0
+        version: 5.1.0
+      '@vitest/utils':
+        specifier: 5.1.0
+        version: 5.1.0
       convex:
         specifier: 1.49.0
         version: 1.49.0(react@19.3.1)
