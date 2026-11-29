@@ -276,8 +276,9 @@ const syncLoop = Effect.fnUntraced(function* (
       const declared = yield* isDeclared;
       const component = (yield* ConvexDirectory.target).kind === "component";
       const planned = SyncState.forBackend(dirty, { declared, component });
+      const initialOperation = SyncState.plan(phase, planned);
       const generates =
-        !SyncState.Operation.$is("Validate")(SyncState.plan(phase, planned)) ||
+        !SyncState.Operation.$is("Validate")(initialOperation) ||
         !HashSet.isEmpty(planned.optional);
       const prepared = yield* generates
         ? ProjectPreparation.run.pipe(
@@ -291,19 +292,28 @@ const syncLoop = Effect.fnUntraced(function* (
         yield* Ref.set(phaseRef, SyncState.Phase.NeedsFullSync());
         return;
       }
-      // The command can add or remove declarations outside the changed paths.
-      const pending = prepared.value
-        ? SyncState.forBackend(SyncState.full(dirty), {
-            declared: yield* isDeclared,
-            component,
-          })
-        : planned;
-      const optional = pending.optional;
-      const operation = SyncState.plan(phase, pending);
+      let optional = planned.optional;
+      if (prepared.value) {
+        const changes = yield* watcher.collectPreparationChanges;
+        const changesWithOptional = {
+          ...changes,
+          optional: yield* Ref.updateAndGet(
+            optionalPendingRef,
+            HashSet.union(changes.optional),
+          ),
+        };
+        optional = SyncState.forBackend(changesWithOptional, {
+          declared: yield* isDeclared,
+          component,
+        }).optional;
+      }
+      const operation = prepared.value
+        ? SyncState.Operation.Generate()
+        : initialOperation;
       yield* Effect.logDebug("Planned development sync").pipe(
         Effect.annotateLogs({
           phase: phase._tag,
-          work: pending.work._tag,
+          work: prepared.value ? "Full" : planned.work._tag,
           operation: operation._tag,
         }),
       );

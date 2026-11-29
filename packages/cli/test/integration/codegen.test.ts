@@ -6,6 +6,7 @@ import { stripVTControlCharacters } from "node:util";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, expect, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -29,6 +30,74 @@ import * as Record from "effect/Record";
 afterEach(() => vi.unstubAllEnvs());
 
 layer(NodeServices.layer)("built confect codegen", (it) => {
+  it.effect(
+    "reports the missing Confect directory before running preparation",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* Project.make;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const source = path.join(project.root, "confect");
+        yield* fs.remove(source, { recursive: true });
+        yield* project.write(
+          "package.json",
+          '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+        );
+        yield* project.write(
+          "prepare.cjs",
+          'require("node:fs").mkdirSync("confect");',
+        );
+        const generated = yield* project.start("codegen");
+        const exit = yield* generated.handle.exitCode;
+        const output = yield* Ref.get(generated.output);
+        const exists = yield* fs.exists(source);
+        expect(exit).not.toBe(0);
+        expect(output).toContain("Could not find Confect directory");
+        expect(exists).toBe(false);
+      }),
+    { timeout: 30000 },
+  );
+
+  it.effect.skipIf(process.platform === "win32")(
+    "cancels a prepare command that ignores SIGTERM",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* Project.make;
+        yield* project.write(
+          "package.json",
+          '{"type":"module","confect":{"prepare":"exec node prepare.cjs"}}',
+        );
+        yield* project.write(
+          "prepare.cjs",
+          `process.on("SIGTERM", () => console.log("ignoring SIGTERM"));
+console.log("ready for cancellation " + process.pid);
+setInterval(() => {}, 1000);`,
+        );
+        const generated = yield* project.start("codegen");
+        yield* generated.waitFor("ready for cancellation");
+        const output = yield* Ref.get(generated.output);
+        const pid = Number(
+          pipe(
+            output,
+            Str.match(/ready for cancellation (\d+)/),
+            Option.getOrUndefined,
+          )?.[1],
+        );
+        expect(pid).toBeGreaterThan(0);
+        const exit = yield* Effect.sync(() =>
+          process.kill(generated.handle.pid, "SIGINT"),
+        ).pipe(
+          Effect.andThen(generated.handle.exitCode),
+          Effect.timeoutOption("5 seconds"),
+        );
+        if (Option.isNone(exit)) process.kill(pid, "SIGKILL");
+        const final = yield* Ref.get(generated.output);
+        expect(final).toContain("ignoring SIGTERM");
+        expect(exit._tag).toBe("Some");
+      }).pipe(Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())),
+    { timeout: 30000 },
+  );
+
   it.effect(
     "prepares sources once before codegen discovers them",
     () =>

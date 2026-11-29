@@ -185,6 +185,14 @@ export const make = Effect.fnUntraced(function* () {
       Effect.andThen(Ref.set(pendingRef, SyncState.empty)),
     ),
     refresh: refresh(state),
+    // Fold source changes observed after preparation into the full generation
+    // about to read them. Reconcile the entry points before taking that work.
+    collectPreparationChanges: restart.pipe(
+      Effect.andThen(
+        drainUntilQuiescent(signal, quiescence, COALESCE_MAX_WAIT),
+      ),
+      Effect.andThen(state.topology.takePending),
+    ),
     next: Queue.take(signal).pipe(
       Effect.andThen(
         drainUntilQuiescent(signal, quiescence, COALESCE_MAX_WAIT),

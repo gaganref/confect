@@ -2710,7 +2710,11 @@ Set `confect.prepare` in the project's `package.json` to run a shell command
 before source discovery. This lets scripts produce ordinary Confect source
 for one-shot codegen, each dev regeneration, and deployments that run codegen
 before a push. A command failure stops generation and retains its output.
-Component builds skip the application command.
+Create `confect/` before running Confect. In dev, full generation includes
+source saved while preparation was running. Each generating edit runs full
+generation when the command is configured. Cancellation gives the command
+one second to exit after `SIGTERM` before escalating. Component builds skip
+the application command.
 
 Changeset: `project-prepare-command.md`, for `@confect/cli`. Upstream: no proposal submitted.
 

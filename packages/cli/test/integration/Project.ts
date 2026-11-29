@@ -246,20 +246,23 @@ export const make = Effect.gen(function* () {
       );
     return { handle, output, waitFor };
   });
-  const generatedFiles = Effect.gen(function* () {
+  const generatedPaths = Effect.gen(function* () {
     const files = yield* Effect.forEach(
       ["confect/_generated", "convex"],
       (directory) =>
-        fs.readDirectory(path.join(root, directory), { recursive: true }).pipe(
-          Effect.map((entries) =>
-            Arr.map(
-              Arr.filter(entries, (entry) => pipe(entry, Str.endsWith(".ts"))),
-              (entry) => path.join(directory, entry),
-            ),
-          ),
-        ),
+        fs
+          .readDirectory(path.join(root, directory), { recursive: true })
+          .pipe(Effect.map(Arr.map((entry) => path.join(directory, entry)))),
     );
-    const actual = yield* Effect.forEach(files.flat(), (file) =>
+    return yield* Effect.filter(files.flat(), (file) =>
+      fs
+        .stat(path.join(root, file))
+        .pipe(Effect.map(({ type }) => type === "File")),
+    );
+  });
+  const generatedFiles = Effect.gen(function* () {
+    const files = yield* generatedPaths;
+    const actual = yield* Effect.forEach(files, (file) =>
       fs
         .readFileString(path.join(root, file))
         .pipe(Effect.map((contents) => [file, contents] as const)),
@@ -276,7 +279,7 @@ export const make = Effect.gen(function* () {
         get: Effect.succeed(path.join(root, "convex")),
       }),
     );
-  return { root, write, start, generatedFiles, provide };
+  return { root, write, start, generatedPaths, generatedFiles, provide };
 });
 
 /**

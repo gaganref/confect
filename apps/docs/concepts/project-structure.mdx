@@ -67,7 +67,11 @@ Set `confect.prepare` in the application's `package.json` to run a command that 
 
 The value is a shell command string containing at least one non-whitespace character. Confect runs it from the directory containing that `package.json`, with the CLI's environment and closed stdin. Put any arguments in the command string. Confect passes no additional arguments.
 
-The command runs once, before source discovery, for each `confect codegen` run and each regeneration in `confect dev`. This includes deployments that run `confect codegen` before the push. In dev, an edit that only validates implementations skips preparation. Write source files only when their contents change, since edits can trigger another regeneration.
+Create the `confect/` directory before you run Confect. It can be empty if the command supplies all of its source files.
+
+The command runs before source discovery in `confect codegen` and before each regeneration in `confect dev`. This includes deployments that run `confect codegen` before the push. With `confect.prepare` set, every edit that triggers generation runs a full generation. Edits that only validate implementations skip preparation.
+
+Write source files only when their content changes. Finish all source writes before the command exits so the same generation can pick them up.
 
 Confect forwards both output streams. A failure stops the current generation. In dev, the watcher stays active for the next edit.
 

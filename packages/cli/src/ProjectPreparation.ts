@@ -56,6 +56,7 @@ export const run = Effect.gen(function* () {
     stdin: "ignore",
     stdout: "inherit",
     stderr: "inherit",
+    forceKillAfter: "1 second",
   }).pipe(
     Effect.flatMap((child) => child.exitCode),
     Effect.scoped,
