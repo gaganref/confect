@@ -18,6 +18,18 @@ const prepareConfig = Schema.Struct({
 /**
  * @internal
  */
+export class InvalidPackageJsonError extends Schema.TaggedError<
+  InvalidPackageJsonError,
+  { readonly brand: unique symbol }
+>()("InvalidPackageJsonError", { path: Schema.String, detail: Schema.String }) {
+  override get message() {
+    return `Failed to parse ${this.path}: ${this.detail}`;
+  }
+}
+
+/**
+ * @internal
+ */
 export class PrepareCommandFailed extends Schema.TaggedError<
   PrepareCommandFailed,
   { readonly brand: unique symbol }
@@ -37,15 +49,21 @@ export const run = Effect.gen(function* () {
   const cwd = yield* ProjectRoot.get;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { confect } = yield* fs
-    .readFileString(path.join(cwd, "package.json"))
-    .pipe(
-      Effect.catchIf(
-        (error) => error.reason._tag === "NotFound",
-        () => Effect.succeed("{}"),
-      ),
-      Effect.flatMap(Schema.decodeEffect(packageConfig)),
-    );
+  const packageJson = path.join(cwd, "package.json");
+  const contents = yield* fs.readFileString(packageJson).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeed("{}"),
+    ),
+  );
+  const { confect } = yield* Schema.decodeEffect(packageConfig)(contents).pipe(
+    Effect.mapError((error) =>
+      InvalidPackageJsonError.make({
+        path: packageJson,
+        detail: error.message,
+      }),
+    ),
+  );
   if (!Predicate.hasProperty(confect, "prepare")) return false;
   const { prepare } = yield* Schema.decodeUnknownEffect(prepareConfig)(confect);
 

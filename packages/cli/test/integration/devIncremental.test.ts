@@ -92,10 +92,11 @@ writeFileSync(input, readFileSync(input));`,
           );
           const watching = yield* project.start("dev");
           yield* watching.waitFor(success);
-          yield* project.write(
-            "confect/notes.spec.ts",
-            `${Project.spec}// saved\n`,
+          const input = "confect/permissions/direct.ts";
+          const original = yield* fs.readFileString(
+            path.join(project.root, input),
           );
+          yield* project.write(input, `${original}\n// saved\n`);
           yield* watching.waitFor(success);
           yield* Effect.sleep("1 second");
           const runs = yield* fs.readFileString(

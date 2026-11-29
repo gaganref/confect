@@ -21,7 +21,10 @@ import type {
 import * as TableModule from "@confect/cli/TableModule";
 import type { generateWithSnapshot } from "@confect/cli/confect/codegen";
 import { codegenHandler } from "@confect/cli/confect/codegen";
-import type { PrepareCommandFailed } from "@confect/cli/ProjectPreparation";
+import type {
+  InvalidPackageJsonError,
+  PrepareCommandFailed,
+} from "@confect/cli/ProjectPreparation";
 import { dev } from "@confect/cli/confect/dev";
 import type { OperationError } from "@confect/cli/Watcher";
 import { generateFunctions, writeGroups } from "@confect/cli/FunctionModule";
@@ -82,6 +85,7 @@ it("preserves actual workflow inputs and inferred result, error, and service typ
       },
       | Effect.Error<typeof generateWithSnapshot>
       | CodegenError.RemoveBusyError
+      | InvalidPackageJsonError
       | PrepareCommandFailed
       | Schema.SchemaError
       | PlatformError,
