@@ -115,6 +115,7 @@ describe("public API", () => {
   it("exports only the documented names from the built Redaction", () => {
     for (const module of [BuiltRedaction, BuiltConvex.Redaction])
       expect(Arr.sort(Record.keys(module), Order.String)).toEqual([
+        "CredentialTooLong",
         "Credentials",
         "make",
         "redact",

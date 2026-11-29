@@ -2,9 +2,16 @@ import * as Redaction from "@confect/alchemy/Redaction";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import * as Str from "effect/String";
+import { Buffer } from "node:buffer";
+import { inspect } from "node:util";
 
 const secret = "vendor-key>>?0123456789";
 const spaced = "vendor key/0123456789";
+// A matcher that builds a regular expression from the escaped value, as this
+// one once did, gets a pattern V8 refuses to compile, and its `SyntaxError`
+// quotes the value.
+const long = Str.repeat(20_000)("+/");
 
 describe("redact", () => {
   it.each([
@@ -104,6 +111,14 @@ describe("redact", () => {
     ).toBe("got <REDACTED> and <REDACTED> back");
   });
 
+  it.each([
+    ["as written", long, "got <REDACTED> back"],
+    ["base64", Buffer.from(long).toString("base64"), "got <REDACTED>== back"],
+    ["percent-encoded", encodeURIComponent(long), "got <REDACTED> back"],
+  ])("masks a secret of 40,000 characters %s", (_, written, expected) => {
+    expect(Redaction.redact(`got ${written} back`, [long])).toBe(expected);
+  });
+
   it("masks both secrets where the end of one is the start of the next", () => {
     expect(
       Redaction.redact("got FirstPartShared0123Tail back", [
@@ -139,6 +154,43 @@ describe("Credentials", () => {
           "got <REDACTED> back",
         );
       }),
+  );
+
+  it.effect("masks a value of 40,000 characters it was given", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Redaction.make;
+      yield* credentials.add(Redacted.make(long));
+      expect(credentials.redact(`got ${long} back`)).toBe(
+        "got <REDACTED> back",
+      );
+    }),
+  );
+
+  it.effect("accepts and masks a value of 64 KiB", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Redaction.make;
+      const largest = Str.repeat(8192)("accepted");
+      yield* credentials.add(Redacted.make(largest));
+      expect(credentials.redact(`got ${largest} back`)).toBe(
+        "got <REDACTED> back",
+      );
+    }),
+  );
+
+  it.effect("refuses a value longer than 64 KiB, naming only its size", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Redaction.make;
+      const refused = `${Str.repeat(8192)("refused!")}é`;
+      const error = yield* credentials
+        .add(Redacted.make(refused))
+        .pipe(Effect.flip);
+      expect(error).toBeInstanceOf(Redaction.CredentialTooLong);
+      expect(error.message).toBe(
+        "A credential of 65,538 bytes is longer than the 65,536 a credential set accepts.",
+      );
+      for (const shown of [inspect(error), JSON.stringify(error)])
+        expect(shown).not.toContain("refused!");
+    }),
   );
 
   it.effect("makes a new, empty set each time", () =>
