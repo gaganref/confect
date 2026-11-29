@@ -49,6 +49,7 @@ import * as Arr from "effect/Array";
 import { assertIs } from "./internal/assertIs";
 import { recordSpans } from "./fixtures/Spans";
 import * as Redaction from "../src/internal/Redaction";
+import * as BuiltRedaction from "../dist/Redaction.js";
 
 const serialize = (value: unknown) =>
   Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(value).pipe(
@@ -1168,11 +1169,10 @@ describe("Code command boundary", () => {
     });
 
   it.effect.each([0, 1])(
-    "keeps at most 1 MiB of each 64 MiB stream and redacts it only when the command fails, exit %s",
+    "shows the last line of each 64 MiB stream only when the command fails, exit %s",
     (exitCode) =>
       Effect.gen(function* () {
-        const set = yield* Redaction.make;
-        const redacted: Array<number> = [];
+        const credentials = yield* Redaction.make;
         const chunk = new TextEncoder().encode(
           String.repeat(64)(`${String.repeat(1023)("x")}\n`),
         );
@@ -1182,27 +1182,40 @@ describe("Code command boundary", () => {
             Stream.concat(encoded("last useful line\n")),
           ),
           exitCode,
-          Redaction.Credentials.of({
-            ...set,
-            redact: (text) => {
-              redacted.push(text.length);
-              return set.redact(text);
-            },
-          }),
+          credentials,
         );
         if (exitCode === 0) {
           expect(shown).toBeUndefined();
-          expect(redacted).toEqual([]);
           return;
         }
         assertIs(shown, Predicate.isNotUndefined);
-        expect(redacted.length).toBeGreaterThan(0);
-        for (const length of redacted)
-          expect(length).toBeLessThanOrEqual(captureLimit);
         for (const output of [shown.stdout, shown.stderr]) {
           expect(output.length).toBeLessThanOrEqual(8192);
           expect(output).toMatch(/\nlast useful line\n$/);
         }
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([0, 1])(
+    "redacts a stream only when the command fails, exit %s",
+    (exitCode) =>
+      Effect.gen(function* () {
+        const set = yield* Redaction.make;
+        const redacted: Array<string> = [];
+        yield* preparing(
+          encoded("last useful line\n"),
+          exitCode,
+          Redaction.Credentials.of({
+            ...set,
+            redact: (text) => {
+              redacted.push(text);
+              return set.redact(text);
+            },
+          }),
+        );
+        expect(redacted).toEqual(
+          exitCode === 0 ? [] : ["last useful line\n", "last useful line\n"],
+        );
       }).pipe(Effect.scoped),
   );
 
@@ -1293,6 +1306,136 @@ describe("Code command boundary", () => {
           String.slice(-16)(written),
         ])
           expect(shown.message).not.toContain(line);
+      }).pipe(Effect.scoped),
+  );
+
+  // Sets whose credentials the runner cannot see, so it can ask them only to
+  // redact the whole kept text.
+  const opaqueSets = [
+    [
+      "a wrapper that forwards to a set",
+      Effect.map(Redaction.make, (set) =>
+        Redaction.Credentials.of({
+          add: (credential) => set.add(credential),
+          redact: (text) => set.redact(text),
+        }),
+      ),
+    ],
+    [
+      "a set another copy of the module made",
+      // That copy brands its own `CredentialTooLong`, so its set has this
+      // copy's type only through a cast. The set itself passes unchanged.
+      Effect.map(
+        BuiltRedaction.make,
+        (set) => set as unknown as Redaction.Credentials["Service"],
+      ),
+    ],
+  ] as const;
+
+  /**
+   * What a real `prepare` child that runs `script` shows when it fails,
+   * redacted against `credentials`.
+   */
+  const failingChild = (
+    script: string,
+    credentials: Redaction.Credentials["Service"],
+  ) =>
+    Effect.gen(function* () {
+      const services = yield* Layer.build(
+        runnerLayer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              NodeServices.layer,
+              Layer.succeed(Redaction.Credentials, credentials),
+            ),
+          ),
+        ),
+      );
+      return yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* project;
+        yield* fs.writeFileString(
+          path.join(cwd, operations.prepare.cli),
+          script,
+        );
+        const error = yield* operations.prepare.run(cwd).pipe(Effect.flip);
+        const fields = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ stdout: Schema.String, stderr: Schema.String }),
+        )(error);
+        return {
+          ...fields,
+          representations: [
+            fields.stdout,
+            fields.stderr,
+            error.message,
+            yield* serialize(error),
+          ],
+        };
+      }).pipe(Effect.provideContext(services));
+    });
+
+  it.effect.each(opaqueSets)(
+    "masks a secret the tail cut falls inside, through %s, in a failed stream within the capture limit",
+    ([, made]) =>
+      Effect.gen(function* () {
+        const credentials = yield* made;
+        yield* credentials.add(Redacted.make(fakePem));
+        const literal = yield* serialize(fakePem);
+        const shown = yield* failingChild(
+          `
+          const secret = ${literal};
+          for (const [output, name] of [[process.stdout, 'stdout'], [process.stderr, 'stderr']])
+            output.write(name + ' discarded start\\n' + 'filler line\\n'.repeat(2000) + 'Schema start\\n' + secret + '-'.repeat(8192 - Math.floor(secret.length / 2)) + '\\n' + name + ' diagnostic\\n');
+          process.exitCode = 1;
+        `,
+          credentials,
+        );
+        for (const [output, name] of [
+          [shown.stdout, "stdout"],
+          [shown.stderr, "stderr"],
+        ] as const) {
+          expect(output.length).toBeLessThanOrEqual(8192);
+          expect(output).toMatch(new RegExp(`\\n${name} diagnostic\\n$`));
+        }
+        for (const representation of shown.representations) {
+          expect(representation).not.toContain("discarded start");
+          for (const line of String.split("\n")(fakePem))
+            expect(representation).not.toContain(line);
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.each(opaqueSets)(
+    "shows one fixed line and nothing of a failed stream past the capture limit, through %s",
+    ([, made]) =>
+      Effect.gen(function* () {
+        const credentials = yield* made;
+        yield* credentials.add(Redacted.make(largestPem));
+        const literal = yield* serialize(largestPem);
+        // The limit keeps the secret's second half, and stripping the escape
+        // codes leaves that half right before the last line.
+        const shown = yield* failingChild(
+          `
+          const secret = ${literal};
+          const codes = '\\u001b[0m'.repeat(Math.ceil((${captureLimit} - secret.length / 2) / 4));
+          for (const [output, name] of [[process.stdout, 'stdout'], [process.stderr, 'stderr']])
+            output.write(name + ' start\\n' + secret + codes + '\\n' + name + ' diagnostic\\n');
+          process.exitCode = 1;
+        `,
+          credentials,
+        );
+        for (const representation of shown.representations) {
+          for (const line of [
+            ...String.split("\n")(largestPem),
+            String.slice(-16)(largestPem),
+          ])
+            expect(representation).not.toContain(line);
+          expect(representation).not.toContain("diagnostic");
+        }
+        expect(shown.stdout).toBe(shown.stderr);
+        expect(shown.stdout).toContain("1 MiB");
+        expect(shown.stdout).not.toContain("\n");
       }).pipe(Effect.scoped),
   );
 
