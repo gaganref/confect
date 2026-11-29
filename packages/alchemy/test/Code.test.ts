@@ -16,6 +16,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Rec from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
@@ -1101,6 +1102,187 @@ describe("Code command boundary", () => {
             ])
               expect(representation).not.toContain(line);
         }).pipe(Effect.provideContext(services));
+      }).pipe(Effect.scoped),
+  );
+
+  const captureLimit = 1024 * 1024;
+  const sizeLimitLine =
+    "Output omitted because it passed the 1 MiB capture limit and a credential cut at that limit could show.\n";
+  const encoded = (text: string) => Stream.make(new TextEncoder().encode(text));
+
+  /**
+   * What a failed prepare whose stdout and stderr each carry `output` shows,
+   * redacted against `credentials`, or `undefined` when it exits 0.
+   */
+  const preparing = (
+    output: Stream.Stream<Uint8Array>,
+    exitCode: number,
+    credentials: Redaction.Credentials["Service"],
+  ) =>
+    Effect.gen(function* () {
+      const spawner = commandSpawner({
+        exitCode: () => Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
+        stdout: output,
+        stderr: output,
+      });
+      const services = yield* Layer.build(
+        runnerLayer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              NodeServices.layer,
+              spawner,
+              Layer.succeed(Redaction.Credentials, credentials),
+            ),
+          ),
+        ),
+      );
+      return yield* Effect.gen(function* () {
+        const cwd = yield* project;
+        const runner = yield* CommandRunner;
+        const exit = yield* runner
+          .prepare({ command: "codegen", args: [] }, "cloud", cwd)
+          .pipe(Effect.exit);
+        if (Exit.isSuccess(exit)) return undefined;
+        const error = Cause.squash(exit.cause);
+        assertIs(error, Schema.is(CommandError));
+        const fields = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ stdout: Schema.String, stderr: Schema.String }),
+        )(error);
+        return { ...fields, message: error.message };
+      }).pipe(Effect.provideContext(services));
+    });
+
+  it.effect.each([0, 1])(
+    "keeps at most 1 MiB of each 64 MiB stream and redacts it only when the command fails, exit %s",
+    (exitCode) =>
+      Effect.gen(function* () {
+        const set = yield* Redaction.make;
+        const redacted: Array<number> = [];
+        const chunk = new TextEncoder().encode(
+          String.repeat(64)(`${String.repeat(1023)("x")}\n`),
+        );
+        const shown = yield* preparing(
+          Stream.range(1, 1024).pipe(
+            Stream.map(() => chunk),
+            Stream.concat(encoded("last useful line\n")),
+          ),
+          exitCode,
+          Redaction.Credentials.of({
+            ...set,
+            redact: (text) => {
+              redacted.push(text.length);
+              return set.redact(text);
+            },
+          }),
+        );
+        if (exitCode === 0) {
+          expect(shown).toBeUndefined();
+          expect(redacted).toEqual([]);
+          return;
+        }
+        assertIs(shown, Predicate.isNotUndefined);
+        expect(redacted.length).toBeGreaterThan(0);
+        for (const length of redacted)
+          expect(length).toBeLessThanOrEqual(captureLimit);
+        for (const output of [shown.stdout, shown.stderr]) {
+          expect(output.length).toBeLessThanOrEqual(8192);
+          expect(output).toMatch(/\nlast useful line\n$/);
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    ["as written", fakePem],
+    ["base64", Buffer.from(fakePem).toString("base64")],
+    ["base64url", Buffer.from(fakePem).toString("base64url")],
+    ["percent-encoded", encodeURIComponent(fakePem)],
+  ])(
+    "shows the last line of a failed stream past the capture limit, with a caller secret %s masked",
+    ([, written]) =>
+      Effect.gen(function* () {
+        const credentials = yield* Redaction.make;
+        yield* credentials.add(Redacted.make(fakePem));
+        const shown = yield* preparing(
+          encoded(
+            `${String.repeat(2048)(`${String.repeat(1023)("x")}\n`)}${written}\nuseful diagnostic\n`,
+          ),
+          1,
+          credentials,
+        );
+        assertIs(shown, Predicate.isNotUndefined);
+        for (const output of [shown.stdout, shown.stderr]) {
+          expect(output.length).toBeLessThanOrEqual(8192);
+          expect(output).toMatch(/\n<REDACTED>=*\nuseful diagnostic\n$/);
+        }
+        for (const line of [
+          ...String.split("\n")(fakePem),
+          ...String.split("%0A")(written),
+          String.slice(-16)(written),
+        ])
+          expect(shown.message).not.toContain(line);
+      }).pipe(Effect.scoped),
+  );
+
+  // Longer, in every form, than the capture limit less the 8,192 characters
+  // shown, so a copy the limit cuts can reach the shown text.
+  const longFakePem = Arr.join(
+    Arr.makeBy(17_000, (index) =>
+      String.padEnd(64, "x")(`fakelongline${index}`),
+    ),
+    "\n",
+  );
+
+  it.effect.each([
+    ["as written", longFakePem],
+    ["base64", Buffer.from(longFakePem).toString("base64")],
+    ["base64url", Buffer.from(longFakePem).toString("base64url")],
+    ["percent-encoded", encodeURIComponent(longFakePem)],
+  ])(
+    "omits a stream past the capture limit when a caller secret %s is too long to cut safely",
+    ([, written]) =>
+      Effect.gen(function* () {
+        const credentials = yield* Redaction.make;
+        yield* credentials.add(Redacted.make(longFakePem));
+        const shown = yield* preparing(
+          encoded(`Schema start\n${written}\nuseful diagnostic\n`),
+          1,
+          credentials,
+        );
+        expect(shown).toMatchObject({
+          stdout: sizeLimitLine,
+          stderr: sizeLimitLine,
+        });
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "omits a stream past the capture limit when masking copies of a caller secret brings its cut copy into view",
+    () =>
+      Effect.gen(function* () {
+        const pem = Arr.join(
+          [
+            "-----BEGIN FAKE TEST KEY-----",
+            ...Arr.makeBy(50, (index) =>
+              String.padEnd(64, `${index}`)(`fakepemline${index}`),
+            ),
+            "-----END FAKE TEST KEY-----",
+          ],
+          "\n",
+        );
+        const credentials = yield* Redaction.make;
+        yield* credentials.add(Redacted.make(pem));
+        // Each whole copy masks to `<REDACTED>`, so the redacted megabyte is
+        // shorter than 8,192 characters and opens with the cut copy's end.
+        const copies = Math.ceil(captureLimit / pem.length) + 2;
+        const shown = yield* preparing(
+          encoded(`${String.repeat(copies)(pem)}\nuseful diagnostic\n`),
+          1,
+          credentials,
+        );
+        expect(shown).toMatchObject({
+          stdout: sizeLimitLine,
+          stderr: sizeLimitLine,
+        });
       }).pipe(Effect.scoped),
   );
 
