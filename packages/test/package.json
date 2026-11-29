@@ -16,6 +16,7 @@
     "@effect/vitest": "4.1.4",
     "@gaganref/confect-test": "10.6.0-fork.47",
     "@types/node": "26.6.6",
+    "@vitest/utils": "5.1.0",
     "effect": "4.1.4",
     "tsdown": "0.23.7",
     "tsrs": "0.23.0-ts7.1.0-beta",

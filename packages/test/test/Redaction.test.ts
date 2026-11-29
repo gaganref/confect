@@ -2,6 +2,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A hand-marked snapshot needs the SHA-256 its header names.
 import { createHash } from "node:crypto";
 import * as Util from "node:util";
+import { processError } from "@vitest/utils/error";
 import * as FunctionSpec from "@confect/core/FunctionSpec";
 import * as Table from "@confect/core/Table";
 import * as DatabaseSchema from "@confect/server/DatabaseSchema";
@@ -2212,7 +2213,7 @@ describe("redaction of a failure's values it cannot copy", () => {
       }
     }
     const scrubbed = Redaction.failure(
-      new Error(`refused ${causeMarker}`, { cause: new Unprintable() }),
+      new Error("refused", { cause: new Unprintable() }),
       kept(),
     ) as { readonly cause?: unknown };
     expect(scrubbed.cause).toBe(Redaction.marker);
@@ -2229,4 +2230,171 @@ describe("redaction of a failure's values it cannot copy", () => {
     expect(mixed.message).toBe("refused [redacted]");
     expect(mixed.cause).toBe(plainCause);
   });
+});
+
+/**
+ * What vitest's reporter is handed of a failure, its fields serialized.
+ */
+const vitestText = (thrown: unknown): string =>
+  Json.stringify(processError(thrown) as never);
+
+/**
+ * Every printer a failure reaches: Node's inspector, Effect's report and
+ * vitest's.
+ */
+const everyPrinter = (thrown: unknown): string =>
+  `${printedText(thrown)}\n${Util.inspect(thrown, { depth: Infinity, showHidden: true })}\n${vitestText(thrown)}`;
+
+class Bag {
+  constructor(readonly items: ReadonlyArray<unknown>) {}
+}
+
+class Pair {
+  constructor(
+    readonly left: unknown,
+    readonly right: unknown,
+  ) {}
+}
+
+class Vault {
+  readonly #token: string;
+  constructor(token: string) {
+    this.#token = token;
+  }
+  get token(): string {
+    return this.#token;
+  }
+}
+
+class Exported {
+  readonly #token: string;
+  constructor(token: string) {
+    this.#token = token;
+  }
+  toJSON(): unknown {
+    return { token: this.#token };
+  }
+}
+
+class Spoken {
+  readonly #token: string;
+  constructor(token: string) {
+    this.#token = token;
+  }
+  toString(): string {
+    return this.#token;
+  }
+}
+
+class Hidden {
+  constructor(token: string) {
+    Object.defineProperty(this, Symbol("token"), {
+      value: token,
+      enumerable: false,
+    });
+  }
+  describe(): string {
+    return "a hidden token";
+  }
+}
+
+describe("redaction of a failure's values within the printers' limits", () => {
+  const kept = () => {
+    const secrets = new Redaction.Secrets();
+    secrets.keep(causeMarker);
+    return secrets;
+  };
+  const scrubbedCause = (cause: unknown) =>
+    (
+      Redaction.failure(new Error("refused", { cause }), kept()) as {
+        readonly cause?: unknown;
+      }
+    ).cause;
+
+  it.each([
+    [
+      "an array whose 101st entry is the secret",
+      () => new Bag([...Arr.replicate("plain", 100), causeMarker]),
+    ],
+    [
+      "a string past 10,000 characters that ends in the secret",
+      () => new Holder(`${pipe("x", Str.repeat(10_001))}${causeMarker}`),
+    ],
+    ["a getter that reads a private field", () => new Vault(causeMarker)],
+    ["a toJSON that reads a private field", () => new Exported(causeMarker)],
+    ["a toString that reads a private field", () => new Spoken(causeMarker)],
+    ["a non-enumerable symbol-keyed field", () => new Hidden(causeMarker)],
+  ] as const)(
+    "scrubs a cause holding %s, which every printer then shows without the secret",
+    (_, cause) => {
+      const original = new Error("refused", { cause: cause() });
+      const scrubbed = Redaction.failure(original, kept());
+      expect(everyPrinter(scrubbed)).not.toContain(causeMarker);
+      expect(everyPrinter(original)).toContain(causeMarker);
+    },
+  );
+
+  it.each([
+    [
+      "a Set whose 101st entry is the secret",
+      () =>
+        new Set([
+          ...Arr.map(Arr.range(1, 100), (n) => `plain-${n}`),
+          causeMarker,
+        ]),
+    ],
+    [
+      "a Map value past 10,000 characters that ends in the secret",
+      () =>
+        new Map([["token", `${pipe("x", Str.repeat(10_001))}${causeMarker}`]]),
+    ],
+  ] as const)(
+    "replaces a cause holding %s, past Node's default limits, so no inspector shows it",
+    (_, cause) => {
+      const scrubbed = Redaction.failure(
+        new Error("refused", { cause: cause() }),
+        kept(),
+      );
+      expect(
+        Util.inspect(scrubbed, {
+          depth: Infinity,
+          maxArrayLength: Infinity,
+          maxStringLength: Infinity,
+          showHidden: true,
+        }),
+      ).not.toContain(causeMarker);
+    },
+  );
+
+  it("marks a cause nested past the depth limit whole", () => {
+    let nested: unknown = new Holder(causeMarker);
+    for (let level = 0; level < 12; level += 1)
+      nested = new Holder(nested as never);
+    expect(scrubbedCause(nested)).toBe(Redaction.marker);
+  });
+
+  it(
+    "marks a binary graph shared down twenty levels whole, within a second",
+    { timeout: 1000 },
+    () => {
+      let shared: unknown = new Holder(causeMarker);
+      for (let level = 0; level < 20; level += 1)
+        shared = new Pair(shared, shared);
+      expect(scrubbedCause(shared)).toBe(Redaction.marker);
+    },
+  );
+
+  it(
+    "marks a cause holding a five-million-entry typed array whole, within a second",
+    { timeout: 1000 },
+    () => {
+      const scrubbed = Redaction.failure(
+        new Error(`refused ${causeMarker}`, {
+          cause: new Bag([new Uint8Array(5_000_000)]),
+        }),
+        kept(),
+      ) as { readonly cause?: unknown };
+      expect(scrubbed.cause).toBe(Redaction.marker);
+    },
+  );
 });
