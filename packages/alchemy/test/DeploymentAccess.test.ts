@@ -7,6 +7,7 @@ import {
   type DeployKey,
 } from "@confect/alchemy/ConvexClient";
 import * as EnvironmentVariables from "@confect/alchemy/EnvironmentVariables";
+import * as Redaction from "@confect/alchemy/Redaction";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { Stack } from "alchemy/Stack";
 import * as Array from "effect/Array";
@@ -265,6 +266,38 @@ describe("DeploymentAccess grant", () => {
           );
           expect(mock.client.deleteDeployKey).not.toHaveBeenCalled();
           expect(ids(mock)).toEqual([99]);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "deletes the key minted with a value past 64 KiB and fails as an invalid response, so a retry succeeds",
+    () => {
+      const mock = mockClient({ oauthToken: "oauth-login-token" });
+      const oversized = ConvexApiError.make({
+        cause: Redaction.CredentialTooLong.make({ size: 65_537 }),
+        operation: "createDeployKey",
+        status: 200,
+        code: "InvalidResponse",
+      });
+      mock.client.createDeployKey.mockImplementationOnce((_name, input) =>
+        Effect.suspend(() => {
+          mock.state.keys.push(listedKey({ id: 4, name: input.name }));
+          return Effect.fail(oversized);
+        }),
+      );
+      mock.state.keys = [listedKey({ id: 3, name: "ci" })];
+      return withAccess(DeploymentAccess.grant, mock, (service) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(service.deployKey(deployment));
+          expect(error).toBe(oversized);
+          expect(ids(mock)).toEqual([3]);
+          const key = yield* service.deployKey(deployment);
+          expect(Redacted.value(key)).toBe(
+            "dev:happy-otter-123|oauth-login-token",
+          );
+          expect(mock.client.createDeployKey).toHaveBeenCalledTimes(2);
         }),
       );
     },

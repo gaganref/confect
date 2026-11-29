@@ -2,6 +2,7 @@ import type * as DeploymentApi from "@convex-dev/platform/deploymentApi";
 import { expectTypeOf } from "@effect/vitest";
 import type * as LogStreamDecoder from "../src/internal/LogStream";
 import * as ConvexClient from "@confect/alchemy/ConvexClient";
+import * as Redaction from "@confect/alchemy/Redaction";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -743,6 +744,9 @@ describe("ConvexClient", () => {
             status: 200,
             code: "InvalidResponse",
           });
+          // The grant check deletes the minted key on this cause.
+          assert(Schema.is(ConvexClient.ConvexApiError)(error));
+          expect(error.cause).toBeInstanceOf(Redaction.CredentialTooLong);
           yield* expectSecretSafe(error, Redacted.value(oversizedKey));
         }).pipe(Effect.provideContext(services));
       });
