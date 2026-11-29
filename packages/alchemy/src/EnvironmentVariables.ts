@@ -717,7 +717,7 @@ export const provider = Effect.gen(function* () {
                 `Left environment variables ${Arr.join(
                   Arr.map(changes, ({ name }) => name),
                   ", ",
-                )} in place because the deployment's live code requires them`,
+                )} in place because Convex refused the update: the deployment's live code requires at least one of them`,
               ),
           ),
         );

@@ -576,7 +576,7 @@ it.effect(
           plainValues(liveVariables()),
         );
         expect(inspect(logs)).toContain(
-          "Left environment variables ADOPTED, REQUIRED in place because the deployment's live code requires them",
+          "Left environment variables ADOPTED, REQUIRED in place because Convex refused the update: the deployment's live code requires at least one of them",
         );
         for (const secret of [
           "desired-secret",
