@@ -542,13 +542,24 @@ objects with every kept secret replaced, but it passed any other value through
 as it was. A Confect function's defect reaches the kit as an `Error` whose
 `cause` is the Effect `Cause`, so a report printed the secret inside it, as
 `[cause]: Cause([Die(Error: … <value>)])`, and a class instance, a `Map` or a
-`Set` on a `cause` or in an `AggregateError`'s `errors` did the same. Such a
-value is now judged by what Node's inspector prints of it, hidden properties
-included, and the scrubbed copy holds that text with every kept secret replaced;
-a value the inspector cannot print is replaced by the marker. A value whose
-printed text holds no kept secret is kept as it is, and the caller's error is
-never changed. Changeset: `failure-scrubs-uncopied-values.md`. Upstream:
-Unrecorded.
+`Set` did the same at any field. Such a value is now judged by the union of what
+the printers a failure reaches show of it: Node's inspector, hidden properties
+included and with no line breaks, `String(value)`, and a view of vitest 5.1's
+error serializer that runs getters and `toJSON` as it does. A secret is found
+raw, as JSON escapes it and as the inspector escapes it. When any printer shows
+one, the scrubbed copy holds the inspector's text with every kept secret
+replaced, so a scrubbed `cause` that was a `Cause` is then a string. An error or
+plain object with a custom inspector, and an error whose own prototypes define a
+`message` or `stack` getter, as `DOMException` does, are judged the same way.
+The value is printed within explicit limits, 8 levels deep, 1,000 entries,
+100,000 characters and 10,000 printed values. It is replaced by the marker past
+any of them, at a cut in the inspector's text, when a printer throws, when its
+bytes hold a kept secret's UTF-8 bytes, when a key or a symbol's description
+holds a kept secret, or when reading it throws, so the scrubbing never throws. A
+value no printer shows a kept secret in is kept as it is, and the caller's error
+is never changed. A getter, proxy or custom inspector that answers differently
+when the kit reads it than when a printer does is a forged object, left to
+review. Changeset: `failure-scrubs-uncopied-values.md`. Upstream: Unrecorded.
 
 ## Test kernel snapshots
 
