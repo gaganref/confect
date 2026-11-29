@@ -2380,6 +2380,24 @@ refusal for an absent owned name until the desired map is resolved.
 Changeset: `alchemy-env-removal-recovery.md`, `alchemy-nullish-removal-recovery.md`.
 Upstream: planned; no proposal submitted.
 
+### Leave required variables when deleting environment variables
+
+Destroying a dev instance whose code requires an environment variable failed.
+Deleting `EnvironmentVariables` restores adopted values and unsets the other
+owned names in one update. Convex refuses an update that unsets a variable the
+live code requires, with `RequiredEnvironmentVariable`, and applies none of
+it, because it checks every unset before writing and writes in one
+transaction. The refusal stopped the destroy before Alchemy reached the
+deployment.
+
+Delete now treats that refusal as done. It leaves every owned variable as it
+is and logs their names, never their values. Deleting the deployment removes
+them; a kept deployment holds them unowned. Any other refusal still fails the
+delete.
+
+Changeset: `alchemy-env-delete-required.md`.
+Upstream: planned; no proposal submitted.
+
 ### Declare custom domains and canonical URLs
 
 Add `Convex.CustomDomain` so stacks can own backend addresses and optionally set

@@ -755,7 +755,7 @@ Projects and deployments **retain their cloud objects by default** when removed 
 
 The provider refuses project-team changes and deployment identity changes that could move or replace data. Create a separate resource and plan a migration instead. Existing resources found by name or reference require explicit Alchemy adoption; ambiguous matches fail rather than selecting an arbitrary object.
 
-Environment management preserves unrelated variables. Existing variables that overlap a new declaration require explicit adoption. Adopted values are restored when their ownership is removed; variables introduced by the stack are removed. Pass secrets as `Redacted` values, not plain strings.
+Environment management preserves unrelated variables. Existing variables that overlap a new declaration require explicit adoption. Adopted values are restored when their ownership is removed; variables introduced by the stack are removed. Convex refuses to remove a variable the deployment's live code requires and then applies none of the change, so deleting the resource leaves every owned variable as it is and logs their names. Deleting the deployment removes them with it; a kept deployment holds them as variables the stack no longer owns. Pass secrets as `Redacted` values, not plain strings.
 
 While the environment resource stays declared, set `env: {}` to remove variables previously supplied through `env` before the next code push. Supplied automatic and mount values remain desired. Removing `env`, `automatic`, and every mount value removes the environment resource instead, so Alchemy deletes it after the code push.
 
