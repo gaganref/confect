@@ -550,70 +550,86 @@ describe("DeploymentAccess deployKey", () => {
 });
 
 describe("DeploymentAccess local", () => {
+  const name = "confect-deployment-0123456789abcdef01234567";
+  const local = { name, url: "http://127.0.0.1:3300" };
+
+  /**
+   * Run `body` with the local service over a fresh Alchemy home, and `write`,
+   * which records `adminKey` as the local backend's identity.
+   */
+  const withLocal = <A, E>(
+    body: (
+      service: DeploymentAccess.DeploymentAccess["Service"],
+      write: (adminKey: string) => Effect.Effect<void, unknown>,
+    ) => Effect.Effect<A, E>,
+  ) =>
+    Effect.gen(function* () {
+      const node = yield* Layer.build(NodeServices.layer);
+      return yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dotAlchemy = yield* fs.makeTempDirectoryScoped({
+          prefix: "confect-local-access-",
+        });
+        const directory = path.join(dotAlchemy, "convex", "notes", "dev", name);
+        const write = (adminKey: string) =>
+          Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+            name,
+            version: "precompiled-2026-10-28-cccbade",
+            instanceSecret: "00ff",
+            adminKey,
+            ports: { port: 3300, sitePort: 3301 },
+          }).pipe(
+            Effect.flatMap((identity) =>
+              fs
+                .makeDirectory(directory, { recursive: true })
+                .pipe(
+                  Effect.andThen(
+                    fs.writeFileString(
+                      path.join(directory, "identity.json"),
+                      identity,
+                    ),
+                  ),
+                ),
+            ),
+          );
+        const services = yield* Layer.build(
+          DeploymentAccess.localLayer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(AlchemyContext, {
+                  dotAlchemy,
+                  dev: true,
+                  adopt: false,
+                }),
+                Layer.succeed(Stack, {
+                  name: "notes",
+                  stage: "dev",
+                  resources: {},
+                  bindings: {},
+                  actions: {},
+                }),
+              ),
+            ),
+          ),
+        );
+        const service = yield* DeploymentAccess.DeploymentAccess.pipe(
+          Effect.provideContext(services),
+        );
+        return yield* body(service, write);
+      }).pipe(Effect.provideContext(node));
+    }).pipe(Effect.scoped);
+
   it.effect(
     "reads the admin key of the local deployment on every request",
     () =>
-      Effect.gen(function* () {
-        const node = yield* Layer.build(NodeServices.layer);
-        return yield* Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const dotAlchemy = yield* fs.makeTempDirectoryScoped({
-            prefix: "confect-local-access-",
-          });
-          const name = "confect-deployment-0123456789abcdef01234567";
-          const local = { name, url: "http://127.0.0.1:3300" };
-          const directory = path.join(
-            dotAlchemy,
-            "convex",
-            "notes",
-            "dev",
-            name,
-          );
-          const write = (adminKey: string) =>
-            Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-              name,
-              version: "precompiled-2026-10-28-cccbade",
-              instanceSecret: "00ff",
-              adminKey,
-              ports: { port: 3300, sitePort: 3301 },
-            }).pipe(
-              Effect.flatMap((identity) =>
-                fs.writeFileString(
-                  path.join(directory, "identity.json"),
-                  identity,
-                ),
-              ),
-            );
-          const services = yield* Layer.build(
-            DeploymentAccess.localLayer.pipe(
-              Layer.provide(
-                Layer.mergeAll(
-                  Layer.succeed(AlchemyContext, {
-                    dotAlchemy,
-                    dev: true,
-                    adopt: false,
-                  }),
-                  Layer.succeed(Stack, {
-                    name: "notes",
-                    stage: "dev",
-                    resources: {},
-                    bindings: {},
-                    actions: {},
-                  }),
-                ),
-              ),
-            ),
-          );
-          const service = yield* DeploymentAccess.DeploymentAccess.pipe(
-            Effect.provideContext(services),
-          );
+      withLocal((service, write) =>
+        Effect.gen(function* () {
           const reveal = (key: Redacted.Redacted<string> | undefined) =>
             key === undefined ? undefined : Redacted.value(key);
           const missing = yield* Effect.flip(service.deployKey(local));
           assert(missing._tag === "DeploymentAccessRefused");
           expect(missing.reason).toBe("UnknownDeployment");
-          yield* fs.makeDirectory(directory, { recursive: true });
           for (const adminKey of [`${name}|0a1b2c`, `${name}|3d4e5f`]) {
             yield* write(adminKey);
             const push = yield* service.deployKey(local);
@@ -626,8 +642,31 @@ describe("DeploymentAccess local", () => {
           );
           assert(elsewhere._tag === "DeploymentAccessRefused");
           expect(elsewhere.reason).toBe("UnknownDeployment");
-        }).pipe(Effect.provideContext(node));
-      }),
+        }),
+      ),
+  );
+
+  it.effect(
+    "refuses an admin key past 64 KiB for a push and a request as an invalid key",
+    () =>
+      withLocal((service, write) =>
+        Effect.gen(function* () {
+          yield* write(`${name}|${Str.repeat(65_536)("0")}`);
+          for (const request of [
+            service.deployKey(local),
+            service.api(local.url),
+          ]) {
+            const exit = yield* Effect.exit(request);
+            assertIs(exit, Exit.isFailure);
+            expect(Cause.hasDies(exit.cause)).toBe(false);
+            expect(Cause.squash(exit.cause)).toMatchObject({
+              _tag: "DeploymentAccessRefused",
+              kind: "local",
+              reason: "InvalidKey",
+            });
+          }
+        }),
+      ),
   );
 });
 
