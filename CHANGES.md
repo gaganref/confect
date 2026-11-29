@@ -511,27 +511,29 @@ registration refuses it as a function side, since its encoded side is the
 `Redacted` value itself. The walk is a tripwire for the shapes honest code
 writes: it visits each node once, breadth first, and skips a node that is
 `toType` or one of the first eight steps of `toType ∘ flip` of a visited node
-without an encoding, whose declarations it copies, which ends the recursive
-forms `Schema.encodeKeys`, `Schema.encode` and `Schema.catchEncoding` unfold
-into fresh nodes. A schema without a suspension is walked whole at any size. A
-walk that unfolds more than 1,000 suspensions reads the schema as holding a
-secret: one with more than 1,000 distinct suspensions, `Schema.flip` of a
-recursive schema whose recursion runs through an encoding, or `Schema.toEncoded`
-of a recursion through more than eight schemas whose links hold `toEncoded`.
-`SecretSchema.reachable` exposes the walk. The test kit reads a value with an
-encoding by where its secrets sit: by its own structure only behind a
-passthrough to exactly `toEncoded` of its decoded body, as `Schema.encode` of a
-passthrough leaves it; by the wire node Effect parses a stored value with when
-only that node holds them and the decoded body, its own encodings included,
-holds none; and whole otherwise. A value with secrets on both sides is still
-read by the wire node behind a passthrough whose decoded side is exactly
-`toType` of the wire, behind Effect's `Option`, by its representation id, from
-`optionFromNullOr` or `optionFromUndefinedOr`, and behind a `Schema.Class`, by
-the markers Effect sets on it. A forged marker is review's to catch. A value
-marked whole keeps each secret record key as searchable text, other than
-declared and system fields, a kept secret number gives its decimal text, and a
-document's system fields give none. A union's members are chosen by their wire
-node. Changeset: `secret-walks-encoding.md`. Upstream: Unrecorded.
+without an encoding, visiting a node's decoded side ahead of its encoding, whose
+declarations it copies, which ends the recursive forms `Schema.encodeKeys`,
+`Schema.encode` and `Schema.catchEncoding` unfold into fresh nodes. A schema
+without a suspension is walked whole at any size. A walk that unfolds more than
+1,000 suspensions reads the schema as holding a secret: one with more than 1,000
+distinct suspensions, or a recursion through links that hold `toEncoded`, which
+`Schema.encodeKeys`, `Schema.encode` and `Schema.catchEncoding` add, under
+`Schema.flip`, or whose cycle runs through more than eight such links under
+`Schema.toEncoded`, or more than nine without it. `SecretSchema.reachable`
+exposes the walk. The test kit reads a value with an encoding by where its
+secrets sit: by its own structure only behind a passthrough to exactly
+`toEncoded` of its decoded body, as `Schema.encode` of a passthrough leaves it;
+by the wire node Effect parses a stored value with when only that node holds
+them and the decoded body, its own encodings included, holds none; and whole
+otherwise. A value with secrets on both sides is still read by the wire node
+behind a passthrough whose decoded side is exactly `toType` of the wire, behind
+Effect's `Option`, by its representation id, from `optionFromNullOr` or
+`optionFromUndefinedOr`, and behind a `Schema.Class`, by the markers Effect sets
+on it. A forged marker is review's to catch. A value marked whole keeps each
+secret record key as searchable text, other than declared and system fields, a
+kept secret number gives its decimal text, and a document's system fields give
+none. A union's members are chosen by their wire node. Changeset:
+`secret-walks-encoding.md`. Upstream: Unrecorded.
 
 ## Test kernel snapshots
 

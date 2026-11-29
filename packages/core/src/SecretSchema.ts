@@ -18,9 +18,11 @@ export const isSecretNode = (ast: SchemaAST.AST): boolean =>
  * suspensions once, so it reaches the limit only with more than this many
  * distinct suspensions, and then reads as holding a secret: the walk fails
  * closed. The other schemas known to reach it unfold a fresh suspension on
- * every level: `Schema.flip` of a recursive schema whose recursion runs through
- * an encoding, and a recursion through more than `encodedSteps` schemas whose
- * links hold `toEncoded`, under `Schema.toEncoded`.
+ * every level. Each runs its recursion through links that hold `toEncoded`,
+ * which `Schema.encodeKeys`, `Schema.encode` and `Schema.catchEncoding` add:
+ * `Schema.flip` of such a recursion, and a recursion whose cycle runs through
+ * more than `encodedSteps` such links under `Schema.toEncoded`, or through more
+ * than `encodedSteps + 1` without it.
  */
 const suspendLimit = 1_000;
 
@@ -28,10 +30,11 @@ const suspendLimit = 1_000;
  * How many steps of `toType ∘ flip` the walk takes from a visited node to find
  * the copies it skips. `toEncoded` caches its own output, but `flip` caches
  * only its input, so each step of a chain Effect unfolds is a new node. A
- * recursion through `n` schemas whose links hold `toEncoded`, such as a mutual
- * recursion with renamed keys under `Schema.toEncoded`, repeats after `n`
- * steps, so a cycle of up to this many schemas ends with an exact answer and a
- * longer one fails closed at the suspension limit.
+ * recursion whose cycle runs through `n` links that hold `toEncoded`, such as a
+ * mutual recursion with renamed keys under `Schema.toEncoded`, repeats after
+ * `n` steps, so a cycle through up to this many such links ends with an exact
+ * answer under `Schema.toEncoded`, and one more without it, and a longer one
+ * fails closed at the suspension limit.
  */
 const encodedSteps = 8;
 
@@ -64,9 +67,10 @@ const walk = (root: SchemaAST.AST): Reachable => {
   const nodes: Array<SchemaAST.AST> = [];
   const visited = new Set<SchemaAST.AST>();
   const copies = new Set<SchemaAST.AST>();
-  // Breadth first, with a node's decoded side ahead of its encoding. The
-  // answer does not depend on the order: a copy is skipped only once its
-  // original has been visited.
+  // Breadth first, with a node's decoded side ahead of its encoding, so the
+  // decoded suspensions are visited, and their copies recorded, before their
+  // `toEncoded` links unfold. A walk that took the encoding first would reach
+  // the suspension limit on cycles this one answers.
   const pending: Array<SchemaAST.AST> = [root];
   let unfolded = 0;
   for (let next = 0; next < pending.length; next += 1) {
@@ -166,10 +170,11 @@ export const reachable = (ast: SchemaAST.AST): Reachable => {
  *   `Schema.RedactedFromValue` build. A declaration that forges the id reads as
  *   a secret; a secret built without it reads as none.
  * - A schema whose walk unfolds more than 1,000 suspensions reads as holding a
- *   secret: one with more than 1,000 distinct suspensions, `Schema.flip` of a
- *   recursive schema whose recursion runs through an encoding, or
- *   `Schema.toEncoded` of a recursion through more than eight schemas whose
- *   links hold `toEncoded`, such as a cycle of structs with renamed keys.
+ *   secret: one with more than 1,000 distinct suspensions, or a recursion
+ *   through links that hold `toEncoded`, which `Schema.encodeKeys`,
+ *   `Schema.encode` and `Schema.catchEncoding` add, under `Schema.flip`, or
+ *   whose cycle runs through more than eight such links under
+ *   `Schema.toEncoded`, or more than nine without it.
  * - A hand-built node that is, by identity, a copy Effect derived from another
  *   node of the schema is skipped, so a secret placed only beneath such a node
  *   is missed. Review catches that, as it catches any forged AST.
