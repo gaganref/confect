@@ -12,7 +12,11 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { ConvexClient, type ConvexClientError } from "./ConvexClient.js";
+import {
+  ConvexClient,
+  type ConvexClientError,
+  type DeployKey,
+} from "./ConvexClient.js";
 import * as DeploymentName from "./internal/DeploymentName.js";
 import * as Redaction from "./internal/Redaction.js";
 import {
@@ -296,9 +300,38 @@ const grantService = Effect.gen(function* () {
         keyNames: Array.map(leftover, (key) => key.name),
       });
     const keyName = yield* attemptKeyName;
+    const named = (keys: ReadonlyArray<DeployKey>) =>
+      Array.filter(keys, (key) => DeploymentName.isKeyNamed(key.name, keyName));
+    // Whether every listed key under this attempt's name is gone.
+    const removed = (keys: ReadonlyArray<DeployKey>) =>
+      Effect.forEach(
+        keys,
+        (key) =>
+          client
+            .deleteDeployKey(name, key.name)
+            .pipe(Effect.catchTag("ConvexNotFound", () => Effect.void)),
+        { discard: true },
+      ).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
     // The client adds the returned key to the run's redaction set and compares
     // it with the login before it returns, so neither value leaves it.
-    const created = yield* client.createDeployKey(name, { name: keyName });
+    const created = yield* client.createDeployKey(name, { name: keyName }).pipe(
+      // Convex returned a key the set refused as too long. Such a key reuses
+      // the login only when the login, which the set accepted, is within the
+      // key's `dev:<deployment>|` prefix of 64 KiB, so it is taken as minted
+      // and deleted, and a retry finds no leftover.
+      Effect.tapError((error) =>
+        error._tag === "ConvexApiError" &&
+        Schema.is(Redaction.CredentialTooLong)(error.cause)
+          ? client.listDeployKeys(name).pipe(
+              Effect.flatMap((keys) => removed(named(keys))),
+              Effect.ignore,
+            )
+          : Effect.void,
+      ),
+    );
     const use = Effect.sync(() => {
       issued.set(name, created.deployKey);
       return created.deployKey;
@@ -318,9 +351,7 @@ const grantService = Effect.gen(function* () {
         cause: after.failure,
       });
     }
-    const minted = Array.filter(after.success, (key) =>
-      DeploymentName.isKeyNamed(key.name, keyName),
-    );
+    const minted = named(after.success);
     // Convex documents that a key created under an OAuth grant uses the same
     // token, and it deletes keys by name, so when the returned key is the login
     // a row under this name may be the grant and deleting it could revoke it.
@@ -331,17 +362,7 @@ const grantService = Effect.gen(function* () {
         reason: "LoginKeyListed",
       });
     if (minted.length > 0) {
-      const deleted = yield* Effect.forEach(
-        minted,
-        (key) =>
-          client
-            .deleteDeployKey(name, key.name)
-            .pipe(Effect.catchTag("ConvexNotFound", () => Effect.void)),
-        { discard: true },
-      ).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      );
+      const deleted = yield* removed(minted);
       return yield* DeploymentGrantUnproven.make({
         deploymentName: name,
         keyName,
