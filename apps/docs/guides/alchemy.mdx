@@ -126,7 +126,7 @@ const run = Effect.gen(function* () {
 
 Make one set for each run. A set only grows. Two runs that share one set both add to it, so each run's output is also redacted against the other run's secrets.
 
-Build one provider graph per memo map. Within one memo map, the first graph to resolve a provider variant serves it to every later graph, so a later graph's options, `token`, `access` and `credentials` included, take no effect for that provider. [Issue #253](https://github.com/gaganref/confect/issues/253) records this limit.
+Build one provider graph per memo map. A second graph in the same memo map is not supported, because it can run on the first graph's providers and credential set, so its `token`, `access` and `credentials` may not take effect. [Issue #253](https://github.com/gaganref/confect/issues/253) records this limit.
 
 ## Choose how a run reaches its deployments
 

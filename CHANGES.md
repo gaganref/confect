@@ -2217,10 +2217,11 @@ The module is now public as `@confect/alchemy/Redaction`, also reachable as
 redacts against the set it is given, so a value the caller adds after the
 layer is built is redacted in fork errors and CLI output, and the caller's set
 redacts the login the providers resolved. Without `credentials` the providers
-build the same graph as before. Within one memo map, the first graph to
-resolve a provider variant serves it to every later graph, so a later graph's
-`token`, `access` and `credentials` take no effect for that provider. Issue
-gaganref/confect#253 records that limit.
+build the same graph as before. Build one provider graph per memo map. A
+second graph in the same memo map is not supported, because it can run on the
+first graph's providers and credential set, so its `token`, `access` and
+`credentials` may not take effect. Issue gaganref/confect#253 records that
+limit.
 
 Three redaction gaps close for every caller. `redact` masks the whole of
 overlapping matches, so a secret that starts with another leaves no suffix

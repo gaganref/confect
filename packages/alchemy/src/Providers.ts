@@ -35,10 +35,10 @@ export class Providers extends Provider.ProviderCollection<Providers>()(
  * secret the caller adds to it is redacted too, and the set redacts what the
  * providers handled. Without one, the layer makes its own.
  *
- * Build one provider graph per memo map. Within one memo map, the first graph
- * to resolve a provider variant serves it to every later graph, so a later
- * graph's options, `token`, `access` and `credentials` included, take no effect
- * for that provider.
+ * Build one provider graph per memo map. A second graph in the same memo map is
+ * not supported, because it can run on the first graph's providers and
+ * credential set, so its `token`, `access` and `credentials` may not take
+ * effect.
  *
  * @stability unstable
  */
