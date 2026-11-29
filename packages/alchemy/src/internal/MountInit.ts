@@ -45,7 +45,7 @@ export const run = Effect.fn("MountInit.run")(function* (
   // The mount and the detail come from the deployment and may echo a
   // credential the run handled.
   const credentials = yield* Redaction.credentials;
-  yield* credentials.add(key);
+  yield* credentials.add(key).pipe(Effect.orDie);
   const failure = (mount: string, detail: string) =>
     MountInitFailed.make({
       mount: credentials.redact(mount),

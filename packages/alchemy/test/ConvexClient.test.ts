@@ -2,6 +2,7 @@ import type * as DeploymentApi from "@convex-dev/platform/deploymentApi";
 import { expectTypeOf } from "@effect/vitest";
 import type * as LogStreamDecoder from "../src/internal/LogStream";
 import * as ConvexClient from "@confect/alchemy/ConvexClient";
+import * as Redaction from "@confect/alchemy/Redaction";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -676,6 +677,104 @@ describe("ConvexClient", () => {
             serverCode: "OptimisticConcurrencyControlFailure",
           });
           yield* expectSecretSafe(error, "function-body-secret");
+        }).pipe(Effect.provideContext(services));
+      });
+    },
+  );
+
+  // One byte past the 64 KiB a credential set accepts.
+  const oversizedKey = Redacted.make(
+    `dev:happy-otter-123|${Str.repeat(65_517)("k")}`,
+  );
+
+  it.effect.each(["runFunction", "listLogStreams"] as const)(
+    "refuses a key past 64 KiB given to %s as an invalid request, sending nothing",
+    (operation) => {
+      const http = mockHttp([]);
+      return Effect.gen(function* () {
+        const services = yield* Layer.build(
+          clientLayer.pipe(Layer.provide(http.layer)),
+        );
+        return yield* Effect.gen(function* () {
+          const client = yield* ConvexClient.ConvexClient;
+          const exit = yield* (
+            operation === "runFunction"
+              ? client.runFunction(deploymentUrl, oversizedKey, "test:run", {})
+              : client.listLogStreams(deploymentUrl, oversizedKey)
+          ).pipe(Effect.exit);
+          assertIs(exit, Exit.isFailure);
+          const error = Cause.squash(exit.cause);
+          expect(Cause.hasDies(exit.cause)).toBe(false);
+          expect(error).toMatchObject({
+            _tag: "ConvexApiError",
+            operation,
+            code: "InvalidRequest",
+          });
+          expect(http.requests).toEqual([]);
+          yield* expectSecretSafe(error, Redacted.value(oversizedKey));
+        }).pipe(Effect.provideContext(services));
+      });
+    },
+  );
+
+  it.effect(
+    "refuses an explicit management login past 64 KiB as a configuration error that names the limit",
+    () => {
+      const http = mockHttp([]);
+      const login = Redacted.make(Str.repeat(65_537)("l"));
+      return Effect.gen(function* () {
+        const services = yield* Layer.build(
+          ConvexClient.layer({ token: login }).pipe(Layer.provide(http.layer)),
+        );
+        return yield* Effect.gen(function* () {
+          const client = yield* ConvexClient.ConvexClient;
+          const error = yield* client.getProject(42).pipe(Effect.flip);
+          assertIs(error, Schema.is(ConvexClient.ConvexApiError));
+          expect(error).toMatchObject({
+            operation: "configure",
+            code: "InvalidConfiguration",
+          });
+          expect(error.cause).toBeInstanceOf(Redaction.CredentialTooLong);
+          expect(error.message).toContain("longer than 64 KiB");
+          expect(error.message).not.toMatch(/log in|profile/i);
+          expect(http.requests).toEqual([]);
+          yield* expectSecretSafe(error, Redacted.value(login));
+        }).pipe(Effect.provideContext(services));
+      });
+    },
+  );
+
+  it.effect(
+    "reports a deploy key past 64 KiB from create_deploy_key as an invalid response",
+    () => {
+      const http = mockHttp([
+        Response.json({ deployKey: Redacted.value(oversizedKey) }),
+      ]);
+      return Effect.gen(function* () {
+        const services = yield* Layer.build(
+          clientLayer.pipe(Layer.provide(http.layer)),
+        );
+        return yield* Effect.gen(function* () {
+          const client = yield* ConvexClient.ConvexClient;
+          const exit = yield* client
+            .createDeployKey(deployment.name, {
+              name: "automation",
+              allowedActions: ["deployment:env:view"],
+            })
+            .pipe(Effect.exit);
+          assertIs(exit, Exit.isFailure);
+          const error = Cause.squash(exit.cause);
+          expect(Cause.hasDies(exit.cause)).toBe(false);
+          expect(error).toMatchObject({
+            _tag: "ConvexApiError",
+            operation: "createDeployKey",
+            status: 200,
+            code: "InvalidResponse",
+          });
+          // The grant check deletes the minted key on this cause.
+          assertIs(error, Schema.is(ConvexClient.ConvexApiError));
+          expect(error.cause).toBeInstanceOf(Redaction.CredentialTooLong);
+          yield* expectSecretSafe(error, Redacted.value(oversizedKey));
         }).pipe(Effect.provideContext(services));
       });
     },

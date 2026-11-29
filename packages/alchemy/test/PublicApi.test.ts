@@ -4,10 +4,16 @@ import * as Output from "alchemy/Output";
 import { Confect, Convex } from "@confect/alchemy";
 import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import * as Alchemy from "alchemy";
+import * as Arr from "effect/Array";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import type * as Layer from "effect/Layer";
+import * as Order from "effect/Order";
+import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { Convex as BuiltConvex } from "../dist/index.js";
+import * as BuiltRedaction from "../dist/Redaction.js";
 import {
   HealthCheckFailed as Raised,
   StaleManifest as Stale,
@@ -104,6 +110,36 @@ describe("public API", () => {
     expectTypeOf<
       Convex.DeploymentAccess.DeploymentGrantUnproven["reason"]
     >().toEqualTypeOf<"Minted" | "LoginKeyListed" | "ListingFailed">();
+  });
+
+  it("exports only the documented names from the built Redaction", () => {
+    for (const module of [BuiltRedaction, BuiltConvex.Redaction])
+      expect(Arr.sort(Record.keys(module), Order.String)).toEqual([
+        "CredentialTooLong",
+        "Credentials",
+        "make",
+        "redact",
+        "redaction",
+      ]);
+  });
+
+  it("accepts a credential set the caller made for the providers", () => {
+    const run = Effect.gen(function* () {
+      const credentials = yield* Convex.Redaction.make;
+      yield* credentials.add(Redacted.make("type-test-placeholder"));
+      const providers = Convex.providers({ credentials });
+      return { providers, shown: credentials.redact("text") };
+    });
+    expectTypeOf<Effect.Success<typeof run>["shown"]>().toEqualTypeOf<string>();
+    expectTypeOf<
+      Layer.Success<Effect.Success<typeof run>["providers"]>
+    >().toEqualTypeOf<Convex.Providers>();
+    expectTypeOf(Convex.Redaction.redact).toEqualTypeOf<
+      (text: string, secrets: ReadonlyArray<string>) => string
+    >();
+    expectTypeOf<
+      Convex.Redaction.Credentials["Service"]["redact"]
+    >().toEqualTypeOf<(text: string) => string>();
   });
 
   it("takes no deployment credential as a resource prop", () => {

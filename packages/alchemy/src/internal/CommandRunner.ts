@@ -6,12 +6,14 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { Buffer } from "node:buffer";
 import { stripVTControlCharacters } from "node:util";
 import * as Redaction from "./Redaction.js";
 
@@ -168,33 +170,84 @@ const packageBin = Effect.fn("CommandRunner.packageBin")(function* (
   }
 });
 
-const outputTailSize = 8192;
+// A failed command shows at most this many characters of each stream.
+const shownSize = 8192;
 
-const outputTail = <E>(
-  stream: Stream.Stream<Uint8Array, E>,
-  redact: (text: string) => string,
-) =>
-  stream.pipe(
-    Stream.decodeText(),
-    Stream.runFold(
-      () => ({ text: "", truncated: false }),
-      (tail, chunk) => {
-        const text = tail.text + chunk;
-        return {
-          text: Str.slice(-outputTailSize)(text),
-          truncated: tail.truncated || text.length > outputTailSize,
-        };
-      },
-    ),
-    Effect.map(({ text, truncated }) => {
-      text = stripVTControlCharacters(text);
-      if (truncated) {
-        // A clipped token may be an unrecognised deploy key. Drop it whole.
-        text = Str.replace(/^\S*/, "")(text);
-      }
-      return Str.slice(-outputTailSize)(redact(text));
+// Each stream keeps only its last mebibyte, so a large output costs a run no
+// more memory.
+const captureSize = 1024 * 1024;
+
+interface Capture {
+  readonly bytes: Uint8Array;
+  readonly overflowed: boolean;
+}
+
+// The last `captureSize` bytes of `stream`, kept in one ring buffer.
+const capture = <E>(stream: Stream.Stream<Uint8Array, E>) =>
+  Stream.runFold(
+    stream,
+    () => ({ ring: new Uint8Array(captureSize), written: 0 }),
+    (state, chunk) => {
+      const kept = chunk.subarray(Math.max(0, chunk.length - captureSize));
+      const at = (state.written + chunk.length - kept.length) % captureSize;
+      const split = Math.min(kept.length, captureSize - at);
+      state.ring.set(kept.subarray(0, split), at);
+      state.ring.set(kept.subarray(split), 0);
+      state.written += chunk.length;
+      return state;
+    },
+  ).pipe(
+    Effect.map(({ ring, written }): Capture => {
+      if (written <= captureSize)
+        return { bytes: ring.subarray(0, written), overflowed: false };
+      const at = written % captureSize;
+      return {
+        bytes: Buffer.concat([ring.subarray(at), ring.subarray(0, at)]),
+        overflowed: true,
+      };
     }),
   );
+
+// What a failed command's error shows in place of a stream past the capture
+// limit when the credential set cannot be checked against the cut.
+const omitted =
+  "Omitted: the output passed the 1 MiB capture limit, and the credential set could not be checked against the cut.";
+
+// What a failed command's error shows of a stream it captured: the last
+// `shownSize` characters, redacted.
+const shown = (
+  { bytes, overflowed }: Capture,
+  credentials: Redaction.Credentials["Service"],
+) => {
+  // A credential can start with a byte order mark, which the decoder would
+  // otherwise drop from the start of the text.
+  const text = stripVTControlCharacters(
+    new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes),
+  );
+  // A credential the capture limit cut leaves the rest of it, shorter than its
+  // longest form, at the start of the kept text, where it is no longer
+  // recognised. Stripping escape codes can bring that rest close to the end.
+  const from = Math.max(
+    0,
+    text.length - shownSize,
+    overflowed ? Redaction.longestForm : 0,
+  );
+  // The last `shownSize` characters of `redacted`, which opens at a cut when
+  // `cut`. A token a cut split may be part of an unrecognised key, so it is
+  // dropped whole.
+  const tail = (redacted: string, cut: boolean) =>
+    cut || redacted.length > shownSize
+      ? Str.replace(/^\S*/, "")(Str.slice(-shownSize)(redacted))
+      : redacted;
+  // A set the runner cannot see into can only redact the whole text, which
+  // opens at no cut. Within the limit nothing was cut before that, but past it
+  // the rest of a cut credential would show.
+  return Option.match(Redaction.redactFrom(credentials, text, from), {
+    onSome: (redacted) => tail(redacted, from > 0),
+    onNone: () =>
+      overflowed ? omitted : tail(credentials.redact(text), false),
+  });
+};
 
 /**
  * @internal
@@ -236,17 +289,15 @@ export const layer = Layer.effect(
                 Effect.result,
                 Effect.tap(() => Deferred.succeed(exited, undefined)),
               ),
-              outputTail(
-                child.stdout.pipe(Stream.interruptWhen(drainDeadline)),
-                credentials.redact,
-              ),
-              outputTail(
-                child.stderr.pipe(Stream.interruptWhen(drainDeadline)),
-                credentials.redact,
-              ),
+              capture(child.stdout.pipe(Stream.interruptWhen(drainDeadline))),
+              capture(child.stderr.pipe(Stream.interruptWhen(drainDeadline))),
             ],
             { concurrency: "unbounded" },
           );
+          const output = () => ({
+            stdout: shown(stdout, credentials),
+            stderr: shown(stderr, credentials),
+          });
           if (Result.isFailure(code)) {
             // The spawner exposes a terminating signal only in its cause message.
             const cause = code.failure.cause;
@@ -260,8 +311,7 @@ export const layer = Layer.effect(
               operation,
               reason: "exit",
               ...(signal === undefined ? {} : { signal }),
-              stdout,
-              stderr,
+              ...output(),
             });
           }
           if (code.success !== 0)
@@ -269,8 +319,7 @@ export const layer = Layer.effect(
               operation,
               reason: "exit",
               exitCode: Number(code.success),
-              stdout,
-              stderr,
+              ...output(),
             });
         }),
       ).pipe(
@@ -343,9 +392,9 @@ export const layer = Layer.effect(
             const temp = yield* fs.makeTempDirectoryScoped({
               prefix: "confect-deploy-",
             });
-            yield* credentials.add(
-              target._tag === "Cloud" ? target.deployKey : target.adminKey,
-            );
+            yield* credentials
+              .add(target._tag === "Cloud" ? target.deployKey : target.adminKey)
+              .pipe(Effect.orDie);
             yield* run(
               "deploy",
               process.execPath,

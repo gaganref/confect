@@ -16,7 +16,7 @@ import * as UsageLimit from "./UsageLimit.js";
 import * as CommandRunner from "./internal/CommandRunner.js";
 import * as PushLock from "./internal/PushLock.js";
 import { managementTokenLayer } from "./internal/AuthProvider.js";
-import { credentialsLayer } from "./internal/Redaction.js";
+import * as Redaction from "./internal/Redaction.js";
 
 export class Providers extends Provider.ProviderCollection<Providers>()(
   "@confect/alchemy/Providers",
@@ -30,11 +30,22 @@ export class Providers extends Provider.ProviderCollection<Providers>()(
  * reaches its deployments and defaults to `DeploymentAccess.grant`; local
  * providers always use the local backend's admin key.
  *
+ * Every boundary redacts against one `Redaction.Credentials` set. Pass a set
+ * from `Redaction.make` as `credentials` to share it with the rest of a run. A
+ * secret the caller adds to it is redacted too, and the set redacts what the
+ * providers handled. Without one, the layer makes its own.
+ *
+ * Build one provider graph per memo map. A second graph in the same memo map is
+ * not supported, because it can run on the first graph's providers and
+ * credential set, so its `token`, `access` and `credentials` may not take
+ * effect.
+ *
  * @stability unstable
  */
 export const providers = (options?: {
   readonly token?: Redacted.Redacted<string>;
   readonly access?: DeploymentAccess.Access;
+  readonly credentials?: Redaction.Credentials["Service"];
 }) =>
   Layer.effect(
     Providers,
@@ -98,5 +109,9 @@ export const providers = (options?: {
     Layer.provide(PushLock.layer()),
     // One credential set for the run, so every boundary redacts what any
     // other handled.
-    Layer.provide(credentialsLayer),
+    Layer.provide(
+      options?.credentials === undefined
+        ? Redaction.credentialsLayer
+        : Layer.succeed(Redaction.Credentials, options.credentials),
+    ),
   );
