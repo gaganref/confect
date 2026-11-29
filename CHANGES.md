@@ -498,6 +498,43 @@ The partial redaction of a refused request's issue is gone. A secret goes
 through a function, which Confect checks in Convex's place. Changeset:
 `routes-refuse-secrets.md`. Upstream: Unrecorded.
 
+## A secret in an encoding is a secret
+
+`SecretSchema.hasSecret` follows every schema in a node's encoding chain and
+every record key, so a schema whose decoded type holds no secret but whose
+encoding does holds one: a secret decoded into a plain string, a struct holding
+one decoded into another struct, a secret or a `Schema.Redacted` anywhere in a
+longer chain, or a record keyed by such a string. A function side with such a
+schema registers no Convex validator and Confect checks it in Convex's place,
+and a route refuses it in any slot. `Schema.flip` of a secret holds one too, but
+registration refuses it as a function side, since its encoded side is the
+`Redacted` value itself. The walk is a tripwire for the shapes honest code
+writes: it visits each node once, breadth first, and skips a node that is
+`toType` or one of the first eight steps of `toType ∘ flip` of a visited node
+without an encoding, visiting a node's decoded side ahead of its encoding, whose
+declarations it copies, which ends the recursive forms `Schema.encodeKeys`,
+`Schema.encode` and `Schema.catchEncoding` unfold into fresh nodes. A schema
+without a suspension is walked whole at any size. A walk that unfolds more than
+1,000 suspensions reads the schema as holding a secret: one with more than 1,000
+distinct suspensions, or a recursion through links that hold `toEncoded`, which
+`Schema.encodeKeys`, `Schema.encode` and `Schema.catchEncoding` add, under
+`Schema.flip`, or whose cycle runs through more than eight such links under
+`Schema.toEncoded`, or more than nine without it. `SecretSchema.reachable`
+exposes the walk. The test kit reads a value with an encoding by where its
+secrets sit: by its own structure only behind a passthrough to exactly
+`toEncoded` of its decoded body, as `Schema.encode` of a passthrough leaves it;
+by the wire node Effect parses a stored value with when only that node holds
+them and the decoded body, its own encodings included, holds none; and whole
+otherwise. A value with secrets on both sides is still read by the wire node
+behind a passthrough whose decoded side is exactly `toType` of the wire, behind
+Effect's `Option`, by its representation id, from `optionFromNullOr` or
+`optionFromUndefinedOr`, and behind a `Schema.Class`, by the markers Effect sets
+on it. A forged marker is review's to catch. A value marked whole keeps each
+secret record key as searchable text, other than declared and system fields, a
+kept secret number gives its decimal text, and a document's system fields give
+none. A union's members are chosen by their wire node. Changeset:
+`secret-walks-encoding.md`. Upstream: Unrecorded.
+
 ## Test kernel snapshots
 
 The kernel exports its committed state as snapshot bytes and restores them into
