@@ -220,14 +220,16 @@ describe("Credentials", () => {
     ["a negative index", -5, "got <REDACTED> back"],
     ["an index past the end", 1000, ""],
     ["an index inside a credential", 6, "<REDACTED> back"],
-  ])("shows text from %s with every credential masked", ([, from, expected]) =>
-    Effect.gen(function* () {
-      const credentials = yield* Redaction.make;
-      yield* credentials.add(Redacted.make(secret));
-      expect(redactFrom(credentials, `got ${secret} back`, from)).toBe(
-        expected,
-      );
-    }),
+  ] as const)(
+    "shows text from %s with every credential masked",
+    ([, from, expected]) =>
+      Effect.gen(function* () {
+        const credentials = yield* Redaction.make;
+        yield* credentials.add(Redacted.make(secret));
+        expect(redactFrom(credentials, `got ${secret} back`, from)).toBe(
+          expected,
+        );
+      }),
   );
 
   it.effect("makes a new, empty set each time", () =>

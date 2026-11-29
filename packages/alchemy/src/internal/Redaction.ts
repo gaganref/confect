@@ -2,8 +2,8 @@ import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Num from "effect/Number";
 import * as Option from "effect/Option";
-import * as Order from "effect/Order";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
@@ -25,7 +25,8 @@ const maximumCredentialSize = 64 * 1024;
 
 /**
  * No form of a credential a set accepts is longer than this many characters,
- * since percent-encoding writes each of at most 65,536 bytes as at most three.
+ * since percent-encoding writes each of at most 65,536 bytes as at most three,
+ * so a form can be exactly this long.
  *
  * @internal
  */
@@ -48,44 +49,47 @@ const encodings = (value: string): ReadonlyArray<string> => {
 const unscheme = Str.replace(/^(?:Bearer|Convex) /, "");
 
 // Every form in which a credential can reach text: the credential without an
-// `Authorization` scheme, and the token after each of its `|`. A deploy key
-// `dev:<deployment>|<login>` wraps a login, and a login such as
+// `Authorization` scheme, the login after its first `|` and the token after its
+// second, each also as UTF-8 writes it, with U+FFFD for an unpaired surrogate.
+// A deploy key `dev:<deployment>|<login>` wraps a login, and a login such as
 // `project:<team>:<project>|<token>` wraps its token, so either may be echoed
-// alone.
-const forms = (credential: string): ReadonlyArray<string> => {
-  const parts = Str.split("|")(unscheme(credential));
-  return Arr.map(Arr.range(0, parts.length - 1), (index) =>
-    Arr.join(Arr.drop(parts, index), "|"),
+// alone. A later `|` is inside an opaque token, and taking the text after
+// every `|` would make the forms grow with the square of their number.
+const forms = (credential: string): ReadonlyArray<string> =>
+  Arr.dedupe(
+    Arr.flatMap([credential, credential.toWellFormed()], (value) => {
+      const parts = Str.split("|")(unscheme(value));
+      return Arr.map(Arr.range(0, Math.min(2, parts.length - 1)), (index) =>
+        Arr.join(Arr.drop(parts, index), "|"),
+      );
+    }),
   );
-};
 
 type Span = readonly [start: number, end: number];
 
-// Where `form` occurs in `text`, including occurrences that begin inside an
-// earlier one.
-const occurrences = (text: string, form: string) => {
-  const found: Array<Span> = [];
+type Found = (start: number, end: number) => void;
+
+// Each place `form` occurs in `text`, including occurrences that begin inside
+// an earlier one.
+const occurrences = (text: string, form: string, found: Found) => {
   // oxlint-disable-next-line effecttsgo/prefer-effect-string -- Only the native search resumes from an index; slicing per match would copy the text each time.
   for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, at + 1))
-    found.push([at, at + form.length]);
-  return found;
+    found(at, at + form.length);
 };
 
-// Where a deploy key's shape occurs in `text`, including matches that begin
-// inside an earlier one.
-const deployKeys = (text: string) => {
+// Each place a deploy key's shape occurs in `text`, including matches that
+// begin inside an earlier one.
+const deployKeys = (text: string, found: Found) => {
   const pattern =
     /(?:prod|dev|preview|project|custom|team):[^\s|]+\|[^\s\\"'&)]+/g;
-  const found: Array<Span> = [];
   for (
     let match = pattern.exec(text);
     match !== null;
     match = pattern.exec(text)
   ) {
-    found.push([match.index, match.index + match[0].length]);
+    found(match.index, match.index + match[0].length);
     pattern.lastIndex = match.index + 1;
   }
-  return found;
 };
 
 // Lowercasing only ASCII keeps every index, which full case mapping can move.
@@ -122,25 +126,26 @@ const spans = (text: string, secrets: ReadonlyArray<string>) => {
     ...encodings(value),
   ]);
   const lowercase = percentEncoded.length === 0 ? "" : asciiLowercase(text);
-  const found = Arr.sort(
-    [
-      ...deployKeys(text),
-      ...Arr.flatMap(written, (form) => occurrences(text, form)),
-      ...Arr.flatMap(percentEncoded, (encoded) =>
-        Arr.filter(occurrences(lowercase, asciiLowercase(encoded)), ([start]) =>
-          sameOutsideEscapes(text, start, encoded),
-        ),
-      ),
-    ],
-    Order.Tuple([Order.Number, Order.Number]),
-  );
+  // The furthest end of a match that starts at each index, so the work keeps
+  // one number per character however often a form occurs.
+  const ends = new Uint32Array(text.length);
+  const found: Found = (start, end) => {
+    ends[start] = Math.max(ends[start] ?? 0, end);
+  };
+  deployKeys(text, found);
+  for (const form of written) occurrences(text, form, found);
+  for (const encoded of percentEncoded)
+    occurrences(lowercase, asciiLowercase(encoded), (start, end) => {
+      if (sameOutsideEscapes(text, start, encoded)) found(start, end);
+    });
   // A span that starts inside the last one extends it.
   const merged: Array<[number, number]> = [];
-  for (const [start, end] of found) {
+  ends.forEach((end, start) => {
+    if (end === 0) return;
     const last = merged.at(-1);
     if (last !== undefined && start < last[1]) last[1] = Math.max(last[1], end);
     else merged.push([start, end]);
-  }
+  });
   return merged;
 };
 
@@ -161,10 +166,12 @@ const mask = (text: string, from: number, found: ReadonlyArray<Span>) => {
  * Replace every Convex credential shape, and each form of each of `secrets` as
  * written, base64-encoded, base64url-encoded or percent-encoded, with
  * {@link redaction}. A secret's forms are the secret without a `Bearer ` or
- * `Convex ` scheme and the token after each of its `|`. Forms shorter than
- * eight characters are left alone. Where matches overlap, as when one secret is
- * a prefix of another, one {@link redaction} replaces all of them. Each form is
- * found by plain text search, so a secret of any length is masked.
+ * `Convex ` scheme and the token after its first and after its second `|`, each
+ * also with U+FFFD for an unpaired surrogate, as UTF-8 writes it. Forms shorter
+ * than eight characters are left alone. Where matches overlap, as when one
+ * secret is a prefix of another, one {@link redaction} replaces all of them.
+ * Each form is found by plain text search, so a secret of any length is
+ * masked.
  *
  * @stability unstable
  */
@@ -204,20 +211,20 @@ export class Credentials extends Context.Service<
     /**
      * Add `credential` to the set. Fail with {@link CredentialTooLong} when it
      * is longer than 64 KiB in UTF-8, not counting a `Bearer ` or `Convex `
-     * scheme, so every form the set masks stays shorter than 196,608
-     * characters.
+     * scheme, so no form the set masks is longer than 196,608 characters.
      */
     readonly add: (
       credential: Redacted.Redacted<string>,
     ) => Effect.Effect<void, CredentialTooLong>;
     /**
-     * `text` from index `from` on, 0 by default, with every form of every
-     * credential added so far redacted. A credential that starts before `from`
-     * and ends after it is redacted whole, so none of it shows.
+     * `text` with every form of every credential added so far redacted.
      */
-    readonly redact: (text: string, from?: number) => string;
+    readonly redact: (text: string) => string;
   }
 >()("@confect/alchemy/internal/Redaction/Credentials") {}
+
+// What each set `make` built holds, for `redactFrom`.
+const held = new WeakMap<Credentials["Service"], ReadonlySet<string>>();
 
 /**
  * A new, empty set. Pass it to `Convex.providers` as `credentials` to share it
@@ -227,7 +234,7 @@ export class Credentials extends Context.Service<
  */
 export const make = Effect.sync(() => {
   const known = new Set<string>();
-  return Credentials.of({
+  const credentials = Credentials.of({
     add: (credential) =>
       Effect.suspend(() => {
         const value = Redacted.value(credential);
@@ -236,9 +243,36 @@ export const make = Effect.sync(() => {
           ? Effect.fail(CredentialTooLong.make({ size }))
           : Effect.sync(() => void known.add(value));
       }),
-    redact: (text, from = 0) => mask(text, from, spans(text, [...known])),
+    redact: (text) => mask(text, 0, spans(text, [...known])),
   });
+  held.set(credentials, known);
+  return credentials;
 });
+
+/**
+ * `text` from index `from` on, with every credential in `credentials` masked. A
+ * credential that starts before `from` and ends after it is masked whole, so
+ * none of it shows. `from` is rounded down into the text, and NaN reads as 0. A
+ * set that `make` did not build is asked to redact all of `text`.
+ *
+ * @internal
+ */
+export const redactFrom = (
+  credentials: Credentials["Service"],
+  text: string,
+  from: number,
+) => {
+  const known = held.get(credentials);
+  return known === undefined
+    ? credentials.redact(text)
+    : mask(
+        text,
+        Number.isNaN(from)
+          ? 0
+          : Num.clamp({ minimum: 0, maximum: text.length })(Math.floor(from)),
+        spans(text, [...known]),
+      );
+};
 
 /**
  * The set `Convex.providers` uses when the caller passes none.

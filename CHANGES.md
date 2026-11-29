@@ -2212,37 +2212,47 @@ export map hides, and `Convex.providers()` always provided a set of its own, so
 a set from the caller never reached the providers' boundaries.
 
 The module is now public as `@confect/alchemy/Redaction`, also reachable as
-`Convex.Redaction`. It exports `Credentials`, `make`, `redact` and
-`redaction`. `make` returns a new, empty set. `Convex.providers({ credentials })`
+`Convex.Redaction`. It exports five names: `CredentialTooLong`, `Credentials`,
+`make`, `redact` and `redaction`. `make` returns a new, empty set. `Convex.providers({ credentials })`
 redacts against the set it is given, so a value the caller adds after the
 layer is built is redacted in fork errors and CLI output, and the caller's set
 redacts the login the providers resolved. A set refuses a credential longer
 than 64 KiB in UTF-8, not counting a `Bearer ` or `Convex ` scheme, with
 `CredentialTooLong`, which carries only the size. The bound keeps every masked
-form shorter than 196,608 characters. The runner keeps the last 1 MiB of each
+form at most 196,608 characters long. A key past it fails `runFunction` and
+each deployment request with `ConvexApiError` and code `InvalidRequest`, and a
+key `create_deploy_key` returns past it fails with `InvalidResponse`. The
+runner keeps the last 1 MiB of each
 stream of a `prepare` or `convex deploy` and discards it when the command
 succeeds. On failure it finds every credential in the whole kept text and shows
 the last 8,192 characters with each one masked. A credential that starts before
 those characters and ends inside them is masked whole, so a multiline value the
 cut falls inside leaves no line visible. A stream past 1 MiB never shows its
 first 196,608 characters, where the rest of a credential the limit cut can sit.
-`Credentials.redact` takes the index to show from for this. Without
+The runner reads the stream as UTF-8 and keeps a leading byte order mark, so a
+credential that starts with one still matches. Without
 `credentials` the providers build the same graph as before. Build one provider
 graph per memo map. A second graph in the same memo map is not supported,
 because it can run on the first graph's providers and credential set, so its
 `token`, `access` and `credentials` may not take effect. Issue
 gaganref/confect#253 records that limit.
 
-Four redaction gaps close for every caller. `redact` masks the whole of
+Five redaction gaps close for every caller. `redact` masks the whole of
 overlapping matches, so a secret that starts with another leaves no suffix
-visible. A secret with an unpaired surrogate is masked as written and no longer
-makes every later `redact` call throw. `redact` finds each form by plain text
-search instead of a regular expression built from it, so a long secret, such as
-16,384 characters of `+` and `/`, no longer makes every `redact` throw a
-`SyntaxError` whose message quotes the secret percent-encoded. The local `DeploymentAccess` adds the
-admin key to the set when it obtains the key for a request or a push, and a push
-obtains it before `prepare` runs, so a failed `prepare` that prints it shows it
-masked.
+visible. A secret with an unpaired surrogate is masked as written and as UTF-8
+writes it, with U+FFFD in place of the surrogate, also percent-encoded, and no
+longer makes every later `redact` call throw. `redact` finds each form by plain
+text search instead of a regular expression built from it, so a long secret,
+such as 16,384 characters of `+` and `/`, no longer makes every `redact` throw
+a `SyntaxError` whose message quotes the secret percent-encoded. A secret's
+forms after a `|` are the text after its first and after its second `|`, the
+login a deploy key wraps and the token a login wraps, instead of the text after
+every `|`. With every `|`, one 60,009-byte secret with 6,000 separators made a
+`redact` call take 4.5 s and 2.4 GiB. Each match joins one array of a number per
+character of the text, so a form that occurs often costs no memory per match.
+The local `DeploymentAccess` adds the admin key to the set when it obtains the
+key for a request or a push, and a push obtains it before `prepare` runs, so a
+failed `prepare` that prints it shows it masked.
 
 Changeset: `alchemy-public-redaction.md`.
 Upstream: not planned; the Alchemy providers are fork-only.

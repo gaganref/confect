@@ -1184,9 +1184,9 @@ describe("Code command boundary", () => {
           exitCode,
           Redaction.Credentials.of({
             ...set,
-            redact: (text, from) => {
+            redact: (text) => {
               redacted.push(text.length);
-              return set.redact(text, from);
+              return set.redact(text);
             },
           }),
         );

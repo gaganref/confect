@@ -450,7 +450,13 @@ const make = Effect.fn("ConvexClient.make")(function* (options?: {
     authorization: Redacted.Redacted<string>,
     body?: unknown,
   ) {
-    yield* credentials.add(authorization).pipe(Effect.orDie);
+    yield* credentials
+      .add(authorization)
+      .pipe(
+        Effect.mapError((cause) =>
+          ConvexApiError.make({ cause, operation, code: "InvalidRequest" }),
+        ),
+      );
     let request = HttpClientRequest.make(method)(url).pipe(
       HttpClientRequest.setHeader(
         "authorization",
@@ -573,7 +579,13 @@ const make = Effect.fn("ConvexClient.make")(function* (options?: {
     componentPath?: string,
   ) {
     const operation = "runFunction";
-    yield* credentials.add(key).pipe(Effect.orDie);
+    yield* credentials
+      .add(key)
+      .pipe(
+        Effect.mapError((cause) =>
+          ConvexApiError.make({ cause, operation, code: "InvalidRequest" }),
+        ),
+      );
     const deploymentUrlResult = yield* deploymentUrl(operation, url);
     const origin = pipe(deploymentUrlResult, String.replace(/\/api\/v1$/, ""));
     const request = yield* HttpClientRequest.post(
@@ -891,7 +903,16 @@ const make = Effect.fn("ConvexClient.make")(function* (options?: {
         Schema.Struct({ deployKey: Schema.String }),
       );
       const deployKey = Redacted.make(created.deployKey);
-      yield* credentials.add(deployKey).pipe(Effect.orDie);
+      yield* credentials.add(deployKey).pipe(
+        Effect.mapError((cause) =>
+          ConvexApiError.make({
+            cause,
+            operation,
+            status: response.status,
+            code: "InvalidResponse",
+          }),
+        ),
+      );
       return {
         deployKey,
         reusesLogin: reusesLogin(created.deployKey, Redacted.value(login)),

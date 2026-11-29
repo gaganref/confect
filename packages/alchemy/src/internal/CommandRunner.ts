@@ -213,7 +213,11 @@ const shown = (
   { bytes, overflowed }: Capture,
   credentials: Redaction.Credentials["Service"],
 ) => {
-  const text = stripVTControlCharacters(new TextDecoder().decode(bytes));
+  // A credential can start with a byte order mark, which the decoder would
+  // otherwise drop from the start of the text.
+  const text = stripVTControlCharacters(
+    new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes),
+  );
   // A credential the capture limit cut leaves the rest of it, shorter than its
   // longest form, at the start of the kept text, where it is no longer
   // recognised. Stripping escape codes can bring that rest close to the end.
@@ -222,7 +226,7 @@ const shown = (
     text.length - shownSize,
     overflowed ? Redaction.longestForm : 0,
   );
-  const redacted = credentials.redact(text, from);
+  const redacted = Redaction.redactFrom(credentials, text, from);
   // A token a cut split may be part of an unrecognised key, so it is dropped
   // whole.
   return from === 0 && redacted.length <= shownSize
