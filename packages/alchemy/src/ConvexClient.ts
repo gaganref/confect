@@ -172,7 +172,9 @@ const errorMessage = (error: {
   readonly serverCode?: string;
 }) => {
   if (error.operation === "configure" && error.code === "InvalidConfiguration")
-    return credentialsHint(error.cause);
+    return Schema.is(Redaction.CredentialTooLong)(error.cause)
+      ? "The supplied Convex management login is longer than 64 KiB in UTF-8, the most a credential set accepts."
+      : credentialsHint(error.cause);
   const classification =
     error.status === undefined ? error.code : `${error.status}, ${error.code}`;
   const serverCode =
