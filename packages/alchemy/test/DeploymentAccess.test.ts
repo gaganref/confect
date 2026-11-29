@@ -560,7 +560,7 @@ describe("DeploymentAccess local", () => {
   const withLocal = <A, E>(
     body: (
       service: DeploymentAccess.DeploymentAccess["Service"],
-      write: (adminKey: string) => Effect.Effect<void, unknown>,
+      write: (adminKey: string) => Effect.Effect<void>,
     ) => Effect.Effect<A, E>,
   ) =>
     Effect.gen(function* () {
@@ -592,6 +592,7 @@ describe("DeploymentAccess local", () => {
                   ),
                 ),
             ),
+            Effect.orDie,
           );
         const services = yield* Layer.build(
           DeploymentAccess.localLayer.pipe(

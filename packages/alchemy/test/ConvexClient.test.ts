@@ -729,7 +729,7 @@ describe("ConvexClient", () => {
         return yield* Effect.gen(function* () {
           const client = yield* ConvexClient.ConvexClient;
           const error = yield* client.getProject(42).pipe(Effect.flip);
-          assert(Schema.is(ConvexClient.ConvexApiError)(error));
+          assertIs(error, Schema.is(ConvexClient.ConvexApiError));
           expect(error).toMatchObject({
             operation: "configure",
             code: "InvalidConfiguration",
@@ -772,7 +772,7 @@ describe("ConvexClient", () => {
             code: "InvalidResponse",
           });
           // The grant check deletes the minted key on this cause.
-          assert(Schema.is(ConvexClient.ConvexApiError)(error));
+          assertIs(error, Schema.is(ConvexClient.ConvexApiError));
           expect(error.cause).toBeInstanceOf(Redaction.CredentialTooLong);
           yield* expectSecretSafe(error, Redacted.value(oversizedKey));
         }).pipe(Effect.provideContext(services));
