@@ -173,8 +173,7 @@ const packageBin = Effect.fn("CommandRunner.packageBin")(function* (
 const shownSize = 8192;
 
 // Each stream keeps only its last mebibyte, so a large output costs a run no
-// more memory. A credential the limit cuts then sits far ahead of the shown
-// text unless it is nearly a mebibyte long.
+// more memory.
 const captureSize = 1024 * 1024;
 
 interface Capture {
@@ -208,34 +207,27 @@ const capture = <E>(stream: Stream.Stream<Uint8Array, E>) =>
     }),
   );
 
-const omitted =
-  "Output omitted because it passed the 1 MiB capture limit and a credential cut at that limit could show.\n";
-
-// The last `shownSize` characters. A token a cut split may be part of an
-// unrecognised key, so it is dropped whole.
-const lastPart = (text: string, cut: boolean) =>
-  !cut && text.length <= shownSize
-    ? text
-    : Str.replace(/^\S*/, "")(Str.slice(-shownSize)(text));
-
-// What a failed command's error shows of a stream it captured.
+// What a failed command's error shows of a stream it captured: the last
+// `shownSize` characters, redacted.
 const shown = (
   { bytes, overflowed }: Capture,
   credentials: Redaction.Credentials["Service"],
 ) => {
   const text = stripVTControlCharacters(new TextDecoder().decode(bytes));
-  // Redacting before the cut lets the redactor see every credential whole,
-  // including a multiline one the cut would split.
-  if (!overflowed) return lastPart(credentials.redact(text), false);
-  // The capture limit can cut a credential and leave the rest of it, up to
-  // `head` characters, at the start of the kept text.
-  const head = Math.max(0, credentials.longest() - 1);
-  if (head > Math.max(0, text.length - shownSize)) return omitted;
-  const tail = lastPart(credentials.redact(text), true);
-  // Masking can shorten the text until the shown part reaches that start, so
-  // it shows only when blanking the start leaves it unchanged.
-  const blanked = `${Str.repeat(head)(" ")}${Str.slice(head)(text)}`;
-  return tail === lastPart(credentials.redact(blanked), true) ? tail : omitted;
+  // A credential the capture limit cut leaves the rest of it, shorter than its
+  // longest form, at the start of the kept text, where it is no longer
+  // recognised. Stripping escape codes can bring that rest close to the end.
+  const from = Math.max(
+    0,
+    text.length - shownSize,
+    overflowed ? Redaction.longestForm : 0,
+  );
+  const redacted = credentials.redact(text, from);
+  // A token a cut split may be part of an unrecognised key, so it is dropped
+  // whole.
+  return from === 0 && redacted.length <= shownSize
+    ? redacted
+    : Str.replace(/^\S*/, "")(Str.slice(-shownSize)(redacted));
 };
 
 /**
@@ -381,9 +373,9 @@ export const layer = Layer.effect(
             const temp = yield* fs.makeTempDirectoryScoped({
               prefix: "confect-deploy-",
             });
-            yield* credentials.add(
-              target._tag === "Cloud" ? target.deployKey : target.adminKey,
-            );
+            yield* credentials
+              .add(target._tag === "Cloud" ? target.deployKey : target.adminKey)
+              .pipe(Effect.orDie);
             yield* run(
               "deploy",
               process.execPath,

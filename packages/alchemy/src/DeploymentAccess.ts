@@ -384,7 +384,9 @@ const keyService = (supplied: ReadonlyArray<SuppliedKey>) =>
           const key = Config.isConfig(each)
             ? yield* each.pipe(Effect.mapError(() => refused("KeyUnavailable")))
             : each;
-          yield* credentials.add(key);
+          yield* credentials
+            .add(key)
+            .pipe(Effect.mapError(() => refused("InvalidKey")));
           const name = key.pipe(Redacted.value, DeploymentName.ofDeployKey);
           if (Option.isNone(name)) return yield* refused("InvalidKey");
           if (keys.has(name.value))
@@ -439,7 +441,7 @@ const localService = Effect.gen(function* () {
   // A key is registered as soon as it is read, so a step that runs before
   // the push, such as `prepare`, cannot print it either.
   const registered = (key: Redacted.Redacted<string>) =>
-    credentials.add(key).pipe(Effect.as(key));
+    credentials.add(key).pipe(Effect.orDie, Effect.as(key));
   return DeploymentAccess.of({
     kind: "local",
     api: (url) =>

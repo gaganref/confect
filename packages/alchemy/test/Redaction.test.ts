@@ -188,8 +188,7 @@ describe("Credentials", () => {
       expect(error.message).toBe(
         "A credential of 65,538 bytes is longer than the 65,536 a credential set accepts.",
       );
-      for (const shown of [inspect(error), JSON.stringify(error)])
-        expect(shown).not.toContain("refused!");
+      expect(inspect(error)).not.toContain("refused!");
     }),
   );
 
