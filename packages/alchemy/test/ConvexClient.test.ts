@@ -681,6 +681,74 @@ describe("ConvexClient", () => {
     },
   );
 
+  // One byte past the 64 KiB a credential set accepts.
+  const oversizedKey = Redacted.make(
+    `dev:happy-otter-123|${Str.repeat(65_517)("k")}`,
+  );
+
+  it.effect.each(["runFunction", "listLogStreams"] as const)(
+    "refuses a key past 64 KiB given to %s as an invalid request, sending nothing",
+    (operation) => {
+      const http = mockHttp([]);
+      return Effect.gen(function* () {
+        const services = yield* Layer.build(
+          clientLayer.pipe(Layer.provide(http.layer)),
+        );
+        return yield* Effect.gen(function* () {
+          const client = yield* ConvexClient.ConvexClient;
+          const exit = yield* (
+            operation === "runFunction"
+              ? client.runFunction(deploymentUrl, oversizedKey, "test:run", {})
+              : client.listLogStreams(deploymentUrl, oversizedKey)
+          ).pipe(Effect.exit);
+          assertIs(exit, Exit.isFailure);
+          const error = Cause.squash(exit.cause);
+          expect(Cause.hasDies(exit.cause)).toBe(false);
+          expect(error).toMatchObject({
+            _tag: "ConvexApiError",
+            operation,
+            code: "InvalidRequest",
+          });
+          expect(http.requests).toEqual([]);
+          yield* expectSecretSafe(error, Redacted.value(oversizedKey));
+        }).pipe(Effect.provideContext(services));
+      });
+    },
+  );
+
+  it.effect(
+    "reports a deploy key past 64 KiB from create_deploy_key as an invalid response",
+    () => {
+      const http = mockHttp([
+        Response.json({ deployKey: Redacted.value(oversizedKey) }),
+      ]);
+      return Effect.gen(function* () {
+        const services = yield* Layer.build(
+          clientLayer.pipe(Layer.provide(http.layer)),
+        );
+        return yield* Effect.gen(function* () {
+          const client = yield* ConvexClient.ConvexClient;
+          const exit = yield* client
+            .createDeployKey(deployment.name, {
+              name: "automation",
+              allowedActions: ["deployment:env:view"],
+            })
+            .pipe(Effect.exit);
+          assertIs(exit, Exit.isFailure);
+          const error = Cause.squash(exit.cause);
+          expect(Cause.hasDies(exit.cause)).toBe(false);
+          expect(error).toMatchObject({
+            _tag: "ConvexApiError",
+            operation: "createDeployKey",
+            status: 200,
+            code: "InvalidResponse",
+          });
+          yield* expectSecretSafe(error, Redacted.value(oversizedKey));
+        }).pipe(Effect.provideContext(services));
+      });
+    },
+  );
+
   it.effect("keeps a legitimate server code with an empty credential", () => {
     const http = mockHttp([
       Response.json({ code: "SafeServerCode" }, { status: 503 }),

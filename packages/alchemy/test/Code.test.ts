@@ -1231,6 +1231,34 @@ describe("Code command boundary", () => {
       }).pipe(Effect.scoped),
   );
 
+  // A CLI writes text as UTF-8, so the runner reads a leading byte order mark
+  // and each unpaired surrogate as the bytes the CLI wrote for them.
+  const bomPem = `\uFEFF${fakePem}`;
+  const loneSurrogate = "fake-lone-\uD800-surrogate-value";
+
+  it.effect.each([
+    ["a PEM that starts with a byte order mark", bomPem, bomPem],
+    ["a value with an unpaired surrogate", loneSurrogate, loneSurrogate],
+    [
+      "a value with an unpaired surrogate, percent-encoded",
+      loneSurrogate,
+      encodeURIComponent(loneSurrogate.toWellFormed()),
+    ],
+  ])("masks %s that a failed command prints first", ([, secret, written]) =>
+    Effect.gen(function* () {
+      const credentials = yield* Redaction.make;
+      yield* credentials.add(Redacted.make(secret));
+      const shown = yield* preparing(
+        encoded(`${written}\nuseful diagnostic\n`),
+        1,
+        credentials,
+      );
+      assertIs(shown, Predicate.isNotUndefined);
+      for (const output of [shown.stdout, shown.stderr])
+        expect(output).toMatch(/^<REDACTED>\nuseful diagnostic\n$/);
+    }).pipe(Effect.scoped),
+  );
+
   const largestPem = Arr.join(
     [
       "-----BEGIN FAKE TEST KEY-----",

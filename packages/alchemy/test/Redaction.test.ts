@@ -1,5 +1,7 @@
 import * as Redaction from "@confect/alchemy/Redaction";
+import { redactFrom } from "../src/internal/Redaction";
 import { describe, expect, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Str from "effect/String";
@@ -119,6 +121,27 @@ describe("redact", () => {
     expect(Redaction.redact(`got ${written} back`, [long])).toBe(expected);
   });
 
+  it("masks a deploy key, the login after its first `|` and the token after its second, but not its deployment alone", () => {
+    const key =
+      "dev:fake-deploy-123|project:fake-team:fake-project|fake-token-0123456789";
+    expect(
+      Arr.map(
+        [
+          key,
+          "project:fake-team:fake-project|fake-token-0123456789",
+          "fake-token-0123456789",
+          "dev:fake-deploy-123",
+        ],
+        (shown) => Redaction.redact(`got ${shown} back`, [key]),
+      ),
+    ).toEqual([
+      "got <REDACTED> back",
+      "got <REDACTED> back",
+      "got <REDACTED> back",
+      "got dev:fake-deploy-123 back",
+    ]);
+  });
+
   it("masks both secrets where the end of one is the start of the next", () => {
     expect(
       Redaction.redact("got FirstPartShared0123Tail back", [
@@ -189,6 +212,21 @@ describe("Credentials", () => {
         "A credential of 65,538 bytes is longer than the 65,536 a credential set accepts.",
       );
       expect(inspect(error)).not.toContain("refused!");
+    }),
+  );
+
+  it.effect.each([
+    ["NaN", Number.NaN, "got <REDACTED> back"],
+    ["a negative index", -5, "got <REDACTED> back"],
+    ["an index past the end", 1000, ""],
+    ["an index inside a credential", 6, "<REDACTED> back"],
+  ])("shows text from %s with every credential masked", ([, from, expected]) =>
+    Effect.gen(function* () {
+      const credentials = yield* Redaction.make;
+      yield* credentials.add(Redacted.make(secret));
+      expect(redactFrom(credentials, `got ${secret} back`, from)).toBe(
+        expected,
+      );
     }),
   );
 

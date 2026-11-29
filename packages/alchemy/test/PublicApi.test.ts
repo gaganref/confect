@@ -137,6 +137,9 @@ describe("public API", () => {
     expectTypeOf(Convex.Redaction.redact).toEqualTypeOf<
       (text: string, secrets: ReadonlyArray<string>) => string
     >();
+    expectTypeOf<
+      Convex.Redaction.Credentials["Service"]["redact"]
+    >().toEqualTypeOf<(text: string) => string>();
   });
 
   it("takes no deployment credential as a resource prop", () => {
