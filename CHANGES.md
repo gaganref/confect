@@ -535,6 +535,21 @@ kept secret number gives its decimal text, and a document's system fields give
 none. A union's members are chosen by their wire node. Changeset:
 `secret-walks-encoding.md`. Upstream: Unrecorded.
 
+## A failure's uncopied values are scrubbed
+
+The test kit's scrubbing of a failure copies its errors, arrays and plain
+objects with every kept secret replaced, but it passed any other value through
+as it was. A Confect function's defect reaches the kit as an `Error` whose
+`cause` is the Effect `Cause`, so a report printed the secret inside it, as
+`[cause]: Cause([Die(Error: … <value>)])`, and a class instance, a `Map` or a
+`Set` on a `cause` or in an `AggregateError`'s `errors` did the same. Such a
+value is now judged by what Node's inspector prints of it, hidden properties
+included, and the scrubbed copy holds that text with every kept secret replaced;
+a value the inspector cannot print is replaced by the marker. A value whose
+printed text holds no kept secret is kept as it is, and the caller's error is
+never changed. Changeset: `failure-scrubs-uncopied-values.md`. Upstream:
+Unrecorded.
+
 ## Test kernel snapshots
 
 The kernel exports its committed state as snapshot bytes and restores them into

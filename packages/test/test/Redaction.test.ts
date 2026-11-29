@@ -1,8 +1,12 @@
 // oxlint-disable effecttsgo/async-function -- The fixtures are plain Convex functions, which are async as product code is.
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A hand-marked snapshot needs the SHA-256 its header names.
 import { createHash } from "node:crypto";
+import * as Util from "node:util";
+import * as FunctionSpec from "@confect/core/FunctionSpec";
 import * as Table from "@confect/core/Table";
 import * as DatabaseSchema from "@confect/server/DatabaseSchema";
+import * as FunctionRegistryItem from "@confect/server/FunctionRegistryItem";
+import * as RegisteredConvexFunction from "@confect/server/RegisteredConvexFunction";
 import { describe, expect, it } from "@effect/vitest";
 import {
   actionGeneric,
@@ -15,6 +19,7 @@ import {
   type GenericMutationCtx,
 } from "convex/server";
 import { convexToJson, v, type Value } from "convex/values";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
@@ -2081,5 +2086,147 @@ describe("redaction through the wire node", () => {
         ["value", "anything"],
       ),
     ]).toEqual([true, true, false, true]);
+  });
+});
+
+const causeMarker = "canary-cause-leak-4e8b";
+
+/**
+ * Everything a runner prints of a failure: Node's inspector and Effect's own
+ * report.
+ */
+const printedText = (thrown: unknown): string =>
+  `${Util.inspect(thrown, { depth: Infinity })}\n${Cause.pretty(Cause.die(thrown))}`;
+
+const revealModules = {
+  "_generated/server.ts": () => Promise.resolve({}),
+  "reveal.ts": () => {
+    const item = FunctionRegistryItem.make({
+      functionSpec: FunctionSpec.publicMutation({
+        name: "contact",
+        args: () => ({ token: Schema.String }),
+        returns: () => Schema.Null,
+      }),
+      groupMiddlewareAttachments: [],
+      handler: ({ token }: { readonly token: string }) =>
+        Effect.die(new Error(`Unexpected contact: ${token}`)),
+    });
+    if (item._tag !== "Confect") throw new Error("Expected a Confect function");
+    return Promise.resolve({
+      contact: RegisteredConvexFunction.make(DatabaseSchema.make({}), item),
+    });
+  },
+};
+
+class Holder {
+  constructor(readonly held: string) {}
+}
+
+describe("redaction of a failure's values it cannot copy", () => {
+  it.effect(
+    "scrubs the Cause a Confect function's defect carries as its error's cause",
+    () =>
+      Effect.gen(function* () {
+        const t = convexTest({
+          schema: defineSchema({}),
+          modules: revealModules,
+          sources: inlineSources(revealModules),
+          runtime,
+          redaction: Redaction.policy({
+            functions: {
+              "": {
+                "reveal:contact": {
+                  args: () =>
+                    Schema.Struct({
+                      token: Schema.RedactedFromValue(Schema.String),
+                    }),
+                },
+              },
+            },
+          }),
+        });
+        const refused = yield* failure(() =>
+          t.mutation(
+            makeFunctionReference<"mutation", { token: string }>(
+              "reveal:contact",
+            ),
+            { token: causeMarker },
+          ),
+        );
+        const text = printedText(refused);
+        expect(text).toContain("Unexpected contact: [redacted]");
+        expect(text).not.toContain(causeMarker);
+      }),
+  );
+
+  const kept = () => {
+    const secrets = new Redaction.Secrets();
+    secrets.keep(causeMarker);
+    return secrets;
+  };
+
+  it.each([
+    [
+      "an Effect Cause",
+      () =>
+        new Error("refused", {
+          cause: Cause.die(new Error(`Unexpected contact: ${causeMarker}`)),
+        }),
+    ],
+    [
+      "a nested cause chain ending in a class instance",
+      () =>
+        new Error("outer", {
+          cause: new Error("middle", { cause: new Holder(causeMarker) }),
+        }),
+    ],
+    [
+      "an AggregateError member",
+      () => new AggregateError([new Holder(causeMarker)], "many refused"),
+    ],
+    [
+      "a class instance as the cause",
+      () => new Error("refused", { cause: new Holder(causeMarker) }),
+    ],
+    [
+      "a Map",
+      () => new Error("refused", { cause: new Map([["token", causeMarker]]) }),
+    ],
+    ["a Set", () => new Error("refused", { cause: new Set([causeMarker]) })],
+  ] as const)(
+    "scrubs %s and leaves the caller's error as it was",
+    (_, thrown) => {
+      const original = thrown();
+      const before = printedText(original);
+      const scrubbed = Redaction.failure(original, kept());
+      expect(printedText(scrubbed)).not.toContain(causeMarker);
+      expect(printedText(original)).toBe(before);
+      expect(before).toContain(causeMarker);
+    },
+  );
+
+  it("replaces a value whose inspector throws by the marker", () => {
+    class Unprintable {
+      [Util.inspect.custom](): string {
+        throw new Error("cannot print");
+      }
+    }
+    const scrubbed = Redaction.failure(
+      new Error(`refused ${causeMarker}`, { cause: new Unprintable() }),
+      kept(),
+    ) as { readonly cause?: unknown };
+    expect(scrubbed.cause).toBe(Redaction.marker);
+  });
+
+  it("returns a report that holds no kept secret as it was, and keeps a value it cannot copy that holds none", () => {
+    const plainCause = new Map([["note", "plain"]]);
+    const plain = new Error("refused plainly", { cause: plainCause });
+    expect(Redaction.failure(plain, kept())).toBe(plain);
+    const mixed = Redaction.failure(
+      new Error(`refused ${causeMarker}`, { cause: plainCause }),
+      kept(),
+    ) as Error & { readonly cause?: unknown };
+    expect(mixed.message).toBe("refused [redacted]");
+    expect(mixed.cause).toBe(plainCause);
   });
 });

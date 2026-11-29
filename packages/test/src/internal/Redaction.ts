@@ -1,3 +1,4 @@
+import * as Util from "node:util";
 import * as SecretSchema from "@confect/core/SecretSchema";
 import * as DatabaseSchema from "@confect/server/DatabaseSchema";
 import {
@@ -957,8 +958,12 @@ const isPlainObject = (value: object): boolean =>
  * A failure report for `thrown`, whatever was thrown: every kept secret in its
  * text, its data and its causes marked. When nothing needs marking it is
  * `thrown` itself. Otherwise it is a copy with the same prototype and fields,
- * so its class and tag still read the same. `thrown` is never changed, so a
- * subscription that keeps the raw error compares it as it was.
+ * so its class and tag still read the same. Errors, arrays and plain objects
+ * are copied field by field. Any other value whose printed text holds a kept
+ * secret, such as the Effect `Cause` a Confect function's defect carries, is
+ * replaced by that text scrubbed, and one Node's inspector cannot print by the
+ * marker. `thrown` is never changed, so a subscription that keeps the raw error
+ * compares it as it was.
  */
 export const failure = (thrown: unknown, secrets: Secrets): unknown => {
   if (secrets.searchable().length === 0) return thrown;
@@ -971,13 +976,34 @@ export const failure = (thrown: unknown, secrets: Secrets): unknown => {
       enumerable: descriptor.enumerable ?? false,
     };
   };
+  // A value it cannot copy, such as an Effect `Cause`, a class instance, a
+  // `Map` or a `Set`, is judged by what Node's inspector prints of it, hidden
+  // properties included, as a runner prints a report's `cause`. `undefined`:
+  // the inspector could not print it, so it counts as a secret.
+  const inspected = new Map<object, string | undefined>();
+  const printed = (value: object): string | undefined => {
+    if (!inspected.has(value)) {
+      let text: string | undefined;
+      try {
+        text = Util.inspect(value, { depth: Infinity, showHidden: true });
+      } catch {
+        text = undefined;
+      }
+      inspected.set(value, text);
+    }
+    return inspected.get(value);
+  };
   // First find whether anything reachable holds a kept secret. Every object is
   // visited once, so a cycle ends.
   const visited = new Set<object>();
   const holdsSecret = (value: unknown): boolean => {
     if (typeof value === "string") return scrubText(value, secrets) !== value;
     if (typeof value !== "object" || value === null) return false;
-    if (visited.has(value) || !copyable(value)) return false;
+    if (visited.has(value)) return false;
+    if (!copyable(value)) {
+      const text = printed(value);
+      return text === undefined || scrubText(text, secrets) !== text;
+    }
     visited.add(value);
     return Arr.some(Reflect.ownKeys(value), (key) =>
       holdsSecret(field(value, key).raw),
@@ -986,13 +1012,21 @@ export const failure = (thrown: unknown, secrets: Secrets): unknown => {
   if (!holdsSecret(thrown)) return thrown;
   // Then copy every reachable error, array and plain object. Each copy is
   // registered before its fields are walked, so a cycle that leads back to it
-  // reaches the copy, never the raw value.
+  // reaches the copy, never the raw value. A value it cannot copy whose printed
+  // text holds a kept secret is replaced by that text scrubbed, and one the
+  // inspector cannot print by the marker, so the caller's value is never
+  // changed and never reaches the report.
   const copies = new Map<object, unknown>();
   const copy = (value: unknown): unknown => {
     if (typeof value === "string") return scrubText(value, secrets);
     if (typeof value !== "object" || value === null) return value;
     if (copies.has(value)) return copies.get(value);
-    if (!copyable(value)) return value;
+    if (!copyable(value)) {
+      const text = printed(value);
+      if (text === undefined) return marker;
+      const scrubbed = scrubText(text, secrets);
+      return scrubbed === text ? value : scrubbed;
+    }
     if (Arr.isArray(value)) {
       // The copy is registered first, so a cycle through it reaches the copy.
       // Its entries and its own other properties, such as a `code`, are copied.
