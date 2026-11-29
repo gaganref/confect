@@ -2,8 +2,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as vm from "node:vm";
 import * as esbuild from "esbuild";
 import { quote, stringify } from "@confect/cli/Json";
+import { toPosixPath } from "@confect/cli/utils";
 import { stripVTControlCharacters } from "node:util";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { afterEach, expect, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Clock from "effect/Clock";
@@ -26,10 +28,14 @@ import { pipe } from "effect/Function";
 import * as Option from "effect/Option";
 import * as Array from "effect/Array";
 import * as Record from "effect/Record";
+import * as Digest from "effect/crypto/Digest";
+import prepareOmittedBaseline from "../fixtures/prepare-omitted-main.sha256.json" with { type: "json" };
 
 afterEach(() => vi.unstubAllEnvs());
 
-layer(NodeServices.layer)("built confect codegen", (it) => {
+const codegenServices = Layer.merge(NodeServices.layer, NodeCrypto.layerDigest);
+
+layer(codegenServices)("built confect codegen", (it) => {
   it.effect(
     "reports the missing Confect directory before running preparation",
     () =>
@@ -226,28 +232,39 @@ writeFileSync("confect/notes.spec.ts", ${quote(Project.spec)});`,
     { timeout: 30000 },
   );
 
-  it.effect(
-    "keeps generated files byte-identical when prepare is omitted",
-    () =>
+  it.effect.each([undefined, {}, "project metadata"])(
+    "keeps generated files byte-identical when prepare is omitted (%j)",
+    (confect) =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const digest = yield* Digest.Digest;
         const project = yield* Project.make;
-        const before = yield* project.start("codegen");
-        const beforeExit = yield* before.handle.exitCode;
-        const beforeOutput = yield* Ref.get(before.output);
-        expect(beforeExit, beforeOutput).toBe(0);
-        const files = yield* project.generatedFiles;
-        for (const confect of [{}, "project metadata"]) {
-          yield* project.write(
-            "package.json",
-            stringify({ type: "module", confect }),
-          );
-          const after = yield* project.start("codegen");
-          const afterExit = yield* after.handle.exitCode;
-          const afterOutput = yield* Ref.get(after.output);
-          const afterFiles = yield* project.generatedFiles;
-          expect(afterExit, afterOutput).toBe(0);
-          expect(afterFiles).toEqual(files);
-        }
+        yield* Project.writeAuthz(project.root, {
+          component: false,
+          node: false,
+          check: "() => []",
+        });
+        yield* project.write(
+          "package.json",
+          stringify({ type: "module", confect }),
+        );
+        const generated = yield* project.start("codegen", [
+          "--deployment-kind",
+          "local",
+        ]);
+        const exit = yield* generated.handle.exitCode;
+        const output = yield* Ref.get(generated.output);
+        expect(exit, output).toBe(0);
+        const files = yield* project.generatedPaths;
+        const hashes = yield* Effect.forEach(files, (file) =>
+          fs.readFile(path.join(project.root, file)).pipe(
+            Effect.flatMap((bytes) => digest.digestHex(Digest.sha256, bytes)),
+            Effect.map((hash) => [toPosixPath(path, file), hash] as const),
+          ),
+        );
+        // Captured with the CLI built from origin/main at 60da0660.
+        expect(Record.fromEntries(hashes)).toEqual(prepareOmittedBaseline);
       }),
     { timeout: 30000 },
   );
