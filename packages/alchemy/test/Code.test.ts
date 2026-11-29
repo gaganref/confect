@@ -7,6 +7,7 @@ import * as DeploymentAccess from "@confect/alchemy/DeploymentAccess";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import { inspect } from "node:util";
+import { Buffer } from "node:buffer";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1027,6 +1028,78 @@ describe("Code command boundary", () => {
               stderr: `${lines}stderr end`,
             });
           }
+        }).pipe(Effect.provideContext(services));
+      }).pipe(Effect.scoped),
+  );
+
+  const fakePem = Arr.join(
+    [
+      "-----BEGIN FAKE TEST KEY-----",
+      ...Arr.makeBy(5, (index) =>
+        String.padEnd(64, `${index}`)(`fakepemline${index}`),
+      ),
+      "-----END FAKE TEST KEY-----",
+    ],
+    "\n",
+  );
+
+  it.effect.each([
+    ["as written", fakePem],
+    ["base64", Buffer.from(fakePem).toString("base64")],
+    ["base64url", Buffer.from(fakePem).toString("base64url")],
+    ["percent-encoded", encodeURIComponent(fakePem)],
+  ])(
+    "masks a multiline caller secret %s that the tail cut falls inside",
+    ([, written]) =>
+      Effect.gen(function* () {
+        // The last 8,192 characters open halfway through the secret.
+        const output = `Schema start\n${written}${String.padEnd(8192 - Math.floor(written.length / 2), "-")("\nuseful diagnostic\n")}`;
+        const spawner = commandSpawner({
+          exitCode: () => Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          stdout: Stream.make(new TextEncoder().encode(output)),
+          stderr: Stream.make(new TextEncoder().encode(output)),
+        });
+        const services = yield* Layer.build(
+          runnerLayer.pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(
+                NodeServices.layer,
+                spawner,
+                Redaction.credentialsLayer,
+              ),
+            ),
+          ),
+        );
+        return yield* Effect.gen(function* () {
+          const credentials = yield* Redaction.Credentials;
+          yield* credentials.add(Redacted.make(fakePem));
+          const cwd = yield* project;
+          const runner = yield* CommandRunner;
+          const exit = yield* runner
+            .prepare({ command: "codegen", args: [] }, "cloud", cwd)
+            .pipe(Effect.exit);
+          assertIs(exit, Exit.isFailure);
+          const error = Cause.squash(exit.cause);
+          assertIs(error, Schema.is(CommandError));
+          const fields = yield* Schema.decodeUnknownEffect(
+            Schema.Struct({ stdout: Schema.String, stderr: Schema.String }),
+          )(error);
+          for (const shown of [fields.stdout, fields.stderr]) {
+            expect(shown.length).toBeLessThanOrEqual(8192);
+            expect(shown).toContain("useful diagnostic");
+          }
+          for (const representation of [
+            fields.stdout,
+            fields.stderr,
+            error.message,
+            yield* serialize(error),
+          ])
+            for (const line of [
+              ...String.split("\n")(fakePem),
+              ...String.split("%0A")(written),
+              String.slice(-16)(written),
+            ])
+              expect(representation).not.toContain(line);
         }).pipe(Effect.provideContext(services));
       }).pipe(Effect.scoped),
   );
