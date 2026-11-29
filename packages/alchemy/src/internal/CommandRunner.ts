@@ -176,23 +176,14 @@ const outputTail = <E>(
 ) =>
   stream.pipe(
     Stream.decodeText(),
-    Stream.runFold(
-      () => ({ text: "", truncated: false }),
-      (tail, chunk) => {
-        const text = tail.text + chunk;
-        return {
-          text: Str.slice(-outputTailSize)(text),
-          truncated: tail.truncated || text.length > outputTailSize,
-        };
-      },
-    ),
-    Effect.map(({ text, truncated }) => {
-      text = stripVTControlCharacters(text);
-      if (truncated) {
-        // A clipped token may be an unrecognised deploy key. Drop it whole.
-        text = Str.replace(/^\S*/, "")(text);
-      }
-      return Str.slice(-outputTailSize)(redact(text));
+    Stream.mkString,
+    Effect.map((text) => {
+      // Redacting before the cut lets the redactor see every credential whole,
+      // including a multiline one the cut would split.
+      const redacted = redact(stripVTControlCharacters(text));
+      if (redacted.length <= outputTailSize) return redacted;
+      // A clipped token may be part of an unrecognised key. Drop it whole.
+      return Str.replace(/^\S*/, "")(Str.slice(-outputTailSize)(redacted));
     }),
   );
 

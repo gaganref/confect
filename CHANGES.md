@@ -2216,7 +2216,9 @@ The module is now public as `@confect/alchemy/Redaction`, also reachable as
 `redaction`. `make` returns a new, empty set. `Convex.providers({ credentials })`
 redacts against the set it is given, so a value the caller adds after the
 layer is built is redacted in fork errors and CLI output, and the caller's set
-redacts the login the providers resolved. Without `credentials` the providers
+redacts the login the providers resolved. A failed command's output is redacted
+whole before it is cut to its last 8,192 characters, so a multiline value the
+cut falls inside leaves no line visible. Without `credentials` the providers
 build the same graph as before. Build one provider graph per memo map. A
 second graph in the same memo map is not supported, because it can run on the
 first graph's providers and credential set, so its `token`, `access` and

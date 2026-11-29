@@ -838,7 +838,7 @@ describe("Code command boundary", () => {
             `
           const keys = ['prod:other|made-up-prod', 'dev:other|made-up-dev', 'preview:team:project|made-up-preview', 'project:other|made-up-project'];
           for (const output of [process.stdout, process.stderr]) {
-            output.write('discarded-start\\nprod:another|'+ 'sensitive'.repeat(25000) + '\\n');
+            output.write('discarded-start\\nprod:another|'+ 'sensitive'.repeat(25000) + '\\n' + 'x'.repeat(9000) + '\\n');
             output.write(keys.join('\\n') + '\\nSchema validation failed: index by_author\\n');
           }
           process.exitCode = 9;
@@ -962,7 +962,7 @@ describe("Code command boundary", () => {
           path.join(cwd, operations.prepare.cli),
           `
           for (const output of [process.stdout, process.stderr]) {
-            output.write('discarded-start\\nprod:another|'+ 'sensitive'.repeat(25000) + '\\n');
+            output.write('discarded-start\\nprod:another|'+ 'sensitive'.repeat(25000) + '\\n' + 'x'.repeat(9000) + '\\n');
             output.write('CodegenError: section auth failed to render\\n');
           }
           process.exitCode = 9;
