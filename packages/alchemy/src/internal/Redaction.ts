@@ -63,6 +63,26 @@ const forms = (credential: string): ReadonlyArray<string> => {
   );
 };
 
+// The forms of `secrets` long enough to mask.
+const masked = (secrets: ReadonlyArray<string>) =>
+  Arr.filter(
+    Arr.flatMap(secrets, forms),
+    (value) => value.length >= minimumCredentialLength,
+  );
+
+// The length of the longest text `redact` masks as one of `secrets`, in any
+// encoding, or 0 when it masks none.
+const longest = (secrets: ReadonlyArray<string>) =>
+  Arr.reduce(
+    Arr.flatMap(masked(secrets), (value) => [
+      value,
+      ...encodings(value),
+      ...(value.isWellFormed() ? [encodeURIComponent(value)] : []),
+    ]),
+    0,
+    (max, form) => Math.max(max, form.length),
+  );
+
 // Where `source` matches in `text`, as `[start, end)`, including matches that
 // begin inside an earlier one.
 const matches = (source: string, text: string) => {
@@ -88,10 +108,7 @@ const matches = (source: string, text: string) => {
  * @stability unstable
  */
 export const redact = (text: string, secrets: ReadonlyArray<string>) => {
-  const credentials = Arr.filter(
-    Arr.flatMap(secrets, forms),
-    (value) => value.length >= minimumCredentialLength,
-  );
+  const credentials = masked(secrets);
   const spans = Arr.sort(
     Arr.flatMap(
       [
@@ -144,6 +161,12 @@ export class Credentials extends Context.Service<
      * `text` with every form of every credential added so far redacted.
      */
     readonly redact: (text: string) => string;
+    /**
+     * The length of the longest text `redact` masks as one credential added so
+     * far, as written or encoded, or 0 when it masks none. A cut that falls
+     * inside a credential leaves at most this length less one of it.
+     */
+    readonly longest: () => number;
   }
 >()("@confect/alchemy/internal/Redaction/Credentials") {}
 
@@ -159,6 +182,7 @@ export const make = Effect.sync(() => {
     add: (credential) =>
       Effect.sync(() => void known.add(Redacted.value(credential))),
     redact: (text) => redact(text, [...known]),
+    longest: () => longest([...known]),
   });
 });
 

@@ -2216,14 +2216,18 @@ The module is now public as `@confect/alchemy/Redaction`, also reachable as
 `redaction`. `make` returns a new, empty set. `Convex.providers({ credentials })`
 redacts against the set it is given, so a value the caller adds after the
 layer is built is redacted in fork errors and CLI output, and the caller's set
-redacts the login the providers resolved. A failed command's output is redacted
-whole before it is cut to its last 8,192 characters, so a multiline value the
-cut falls inside leaves no line visible. Without `credentials` the providers
-build the same graph as before. Build one provider graph per memo map. A
-second graph in the same memo map is not supported, because it can run on the
-first graph's providers and credential set, so its `token`, `access` and
-`credentials` may not take effect. Issue gaganref/confect#253 records that
-limit.
+redacts the login the providers resolved. The runner keeps the last 1 MiB of
+each stream of a `prepare` or `convex deploy`, discards it when the command
+succeeds, and on failure redacts it whole before it cuts the last 8,192
+characters, so a multiline value that cut falls inside leaves no line visible.
+When the 1 MiB limit could leave part of a credential in the shown text, the
+error carries a size-limit line in place of that stream. The set's `longest`
+reports the length of its longest masked form for that check. Without
+`credentials` the providers build the same graph as before. Build one provider
+graph per memo map. A second graph in the same memo map is not supported,
+because it can run on the first graph's providers and credential set, so its
+`token`, `access` and `credentials` may not take effect. Issue
+gaganref/confect#253 records that limit.
 
 Three redaction gaps close for every caller. `redact` masks the whole of
 overlapping matches, so a secret that starts with another leaves no suffix
@@ -2459,7 +2463,8 @@ draining to one second after CLI exit so inherited pipes cannot hang the push.
 Retain redacted output and the signal name when the CLI dies on a signal.
 Cover unpadded base64, base64url, lowercase percent escapes and embedded encoded
 keys at every byte alignment. Preserve text after JSON escapes and closing
-parentheses. Keep only the 8,192-character buffer, without an unused margin.
+parentheses. Keep each stream's last 1 MiB and show at most its last 8,192
+characters, redacted only when the command fails.
 Changeset: `alchemy-push-diagnostics.md`. Upstream: planned; no proposal submitted.
 
 A failed `prepare` command carries the same redacted tails, drain deadline and

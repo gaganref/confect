@@ -12,6 +12,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { Buffer } from "node:buffer";
 import { stripVTControlCharacters } from "node:util";
 import * as Redaction from "./Redaction.js";
 
@@ -168,24 +169,74 @@ const packageBin = Effect.fn("CommandRunner.packageBin")(function* (
   }
 });
 
-const outputTailSize = 8192;
+// A failed command shows at most this many characters of each stream.
+const shownSize = 8192;
 
-const outputTail = <E>(
-  stream: Stream.Stream<Uint8Array, E>,
-  redact: (text: string) => string,
-) =>
-  stream.pipe(
-    Stream.decodeText(),
-    Stream.mkString,
-    Effect.map((text) => {
-      // Redacting before the cut lets the redactor see every credential whole,
-      // including a multiline one the cut would split.
-      const redacted = redact(stripVTControlCharacters(text));
-      if (redacted.length <= outputTailSize) return redacted;
-      // A clipped token may be part of an unrecognised key. Drop it whole.
-      return Str.replace(/^\S*/, "")(Str.slice(-outputTailSize)(redacted));
+// Each stream keeps only its last mebibyte, so a large output costs a run no
+// more memory. A credential the limit cuts then sits far ahead of the shown
+// text unless it is nearly a mebibyte long.
+const captureSize = 1024 * 1024;
+
+interface Capture {
+  readonly bytes: Uint8Array;
+  readonly overflowed: boolean;
+}
+
+// The last `captureSize` bytes of `stream`, kept in one ring buffer.
+const capture = <E>(stream: Stream.Stream<Uint8Array, E>) =>
+  Stream.runFold(
+    stream,
+    () => ({ ring: new Uint8Array(captureSize), written: 0 }),
+    (state, chunk) => {
+      const kept = chunk.subarray(Math.max(0, chunk.length - captureSize));
+      const at = (state.written + chunk.length - kept.length) % captureSize;
+      const split = Math.min(kept.length, captureSize - at);
+      state.ring.set(kept.subarray(0, split), at);
+      state.ring.set(kept.subarray(split), 0);
+      state.written += chunk.length;
+      return state;
+    },
+  ).pipe(
+    Effect.map(({ ring, written }): Capture => {
+      if (written <= captureSize)
+        return { bytes: ring.subarray(0, written), overflowed: false };
+      const at = written % captureSize;
+      return {
+        bytes: Buffer.concat([ring.subarray(at), ring.subarray(0, at)]),
+        overflowed: true,
+      };
     }),
   );
+
+const omitted =
+  "Output omitted because it passed the 1 MiB capture limit and a credential cut at that limit could show.\n";
+
+// The last `shownSize` characters. A token a cut split may be part of an
+// unrecognised key, so it is dropped whole.
+const lastPart = (text: string, cut: boolean) =>
+  !cut && text.length <= shownSize
+    ? text
+    : Str.replace(/^\S*/, "")(Str.slice(-shownSize)(text));
+
+// What a failed command's error shows of a stream it captured.
+const shown = (
+  { bytes, overflowed }: Capture,
+  credentials: Redaction.Credentials["Service"],
+) => {
+  const text = stripVTControlCharacters(new TextDecoder().decode(bytes));
+  // Redacting before the cut lets the redactor see every credential whole,
+  // including a multiline one the cut would split.
+  if (!overflowed) return lastPart(credentials.redact(text), false);
+  // The capture limit can cut a credential and leave the rest of it, up to
+  // `head` characters, at the start of the kept text.
+  const head = Math.max(0, credentials.longest() - 1);
+  if (head > Math.max(0, text.length - shownSize)) return omitted;
+  const tail = lastPart(credentials.redact(text), true);
+  // Masking can shorten the text until the shown part reaches that start, so
+  // it shows only when blanking the start leaves it unchanged.
+  const blanked = `${Str.repeat(head)(" ")}${Str.slice(head)(text)}`;
+  return tail === lastPart(credentials.redact(blanked), true) ? tail : omitted;
+};
 
 /**
  * @internal
@@ -227,17 +278,15 @@ export const layer = Layer.effect(
                 Effect.result,
                 Effect.tap(() => Deferred.succeed(exited, undefined)),
               ),
-              outputTail(
-                child.stdout.pipe(Stream.interruptWhen(drainDeadline)),
-                credentials.redact,
-              ),
-              outputTail(
-                child.stderr.pipe(Stream.interruptWhen(drainDeadline)),
-                credentials.redact,
-              ),
+              capture(child.stdout.pipe(Stream.interruptWhen(drainDeadline))),
+              capture(child.stderr.pipe(Stream.interruptWhen(drainDeadline))),
             ],
             { concurrency: "unbounded" },
           );
+          const output = () => ({
+            stdout: shown(stdout, credentials),
+            stderr: shown(stderr, credentials),
+          });
           if (Result.isFailure(code)) {
             // The spawner exposes a terminating signal only in its cause message.
             const cause = code.failure.cause;
@@ -251,8 +300,7 @@ export const layer = Layer.effect(
               operation,
               reason: "exit",
               ...(signal === undefined ? {} : { signal }),
-              stdout,
-              stderr,
+              ...output(),
             });
           }
           if (code.success !== 0)
@@ -260,8 +308,7 @@ export const layer = Layer.effect(
               operation,
               reason: "exit",
               exitCode: Number(code.success),
-              stdout,
-              stderr,
+              ...output(),
             });
         }),
       ).pipe(
