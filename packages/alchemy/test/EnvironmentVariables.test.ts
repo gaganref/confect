@@ -24,6 +24,7 @@ import { lifecycle, mockClient, staticAccess } from "./fixtures/ConvexClient";
 import { DeploymentAccess } from "@confect/alchemy/DeploymentAccess";
 import * as Record from "effect/Record";
 import * as Str from "effect/String";
+import * as Arr from "effect/Array";
 
 const props: EnvironmentVariables.EnvironmentVariablesProps = {
   url: "https://happy-otter-123.convex.cloud",
@@ -477,6 +478,153 @@ it.effect("deletes remaining owned names when one is already absent", () => {
     Effect.provideService(ConvexClient, mock.client),
   );
 });
+
+type Refusal = (
+  changes: ReadonlyArray<{ readonly name: string; readonly value?: unknown }>,
+) => ConvexApiError | undefined;
+
+const refusing = (mock: ReturnType<typeof mockClient>, refusal: Refusal) => ({
+  ...mock.client,
+  updateEnvironmentVariables: (
+    ...args: Parameters<typeof mock.client.updateEnvironmentVariables>
+  ) => {
+    const error = refusal(args[2]);
+    return error === undefined
+      ? mock.client.updateEnvironmentVariables(...args)
+      : Effect.fail(error);
+  },
+});
+
+// Convex checks every unset against the names the app definition requires
+// before it writes, in one transaction, so a refused update changes nothing.
+const requires =
+  (required: ReadonlyArray<string>): Refusal =>
+  (changes) =>
+    Arr.some(
+      changes,
+      (change) => change.value === undefined && required.includes(change.name),
+    )
+      ? ConvexApiError.make({
+          operation: "updateEnvironmentVariables",
+          status: 400,
+          code: "HttpError",
+          serverCode: "RequiredEnvironmentVariable",
+        })
+      : undefined;
+
+const releasable: EnvironmentVariables.EnvironmentVariablesAttributes = {
+  url: props.url,
+  ownedNames: ["ADOPTED", "REQUIRED"],
+  variables: {
+    ADOPTED: Redacted.make("desired-secret"),
+    REQUIRED: Redacted.make("required-secret"),
+  },
+  originals: { ADOPTED: Redacted.make("original-secret") },
+};
+
+const liveVariables = () => ({
+  ADOPTED: Redacted.make("desired-secret"),
+  REQUIRED: Redacted.make("required-secret"),
+  OTHER: Redacted.make("unrelated"),
+});
+
+const plainValues = (
+  variables: Readonly<Record<string, Redacted.Redacted<string>>>,
+) => Record.map(variables, Redacted.value);
+
+it.effect(
+  "restores originals and unsets owned names on delete when the code requires none",
+  () => {
+    const mock = mockClient();
+    mock.state.variables = liveVariables();
+    return Effect.gen(function* () {
+      const provider = yield* EnvironmentVariables.provider;
+      yield* provider.delete({ ...lifecycle, olds: props, output: releasable });
+      expect(plainValues(mock.state.variables)).toEqual({
+        ADOPTED: "original-secret",
+        OTHER: "unrelated",
+      });
+    }).pipe(
+      Effect.provideService(DeploymentAccess, staticAccess()),
+      Effect.provideService(ConvexClient, refusing(mock, requires([]))),
+    );
+  },
+);
+
+it.effect(
+  "leaves owned variables in place on delete when the deployment's code requires one",
+  () => {
+    const mock = mockClient();
+    mock.state.variables = liveVariables();
+    const logs: unknown[] = [];
+    return Effect.gen(function* () {
+      const logging = yield* Layer.build(
+        Logger.layer([
+          Logger.make((event) => {
+            logs.push(event.message);
+          }),
+        ]),
+      );
+      return yield* Effect.gen(function* () {
+        const provider = yield* EnvironmentVariables.provider;
+        yield* provider.delete({
+          ...lifecycle,
+          olds: props,
+          output: releasable,
+        });
+        expect(plainValues(mock.state.variables)).toEqual(
+          plainValues(liveVariables()),
+        );
+        expect(inspect(logs)).toContain(
+          "Left environment variables ADOPTED, REQUIRED in place because the deployment's live code requires them",
+        );
+        for (const secret of [
+          "desired-secret",
+          "required-secret",
+          "original-secret",
+          "test-secret",
+        ])
+          expect(inspect(logs)).not.toContain(secret);
+      }).pipe(Effect.provideContext(logging));
+    }).pipe(
+      Effect.provideService(DeploymentAccess, staticAccess()),
+      Effect.provideService(
+        ConvexClient,
+        refusing(mock, requires(["REQUIRED"])),
+      ),
+    );
+  },
+);
+
+it.effect.each([
+  ["another server code", 400, "EnvironmentVariableValueIsPlaceholder"],
+  ["no server code", 500, undefined],
+] as const)(
+  "fails delete when Convex refuses the update with %s",
+  ([, status, serverCode]) => {
+    const mock = mockClient();
+    mock.state.variables = liveVariables();
+    const refusal = ConvexApiError.make({
+      operation: "updateEnvironmentVariables",
+      status,
+      code: "HttpError",
+      ...(serverCode === undefined ? {} : { serverCode }),
+    });
+    return Effect.gen(function* () {
+      const provider = yield* EnvironmentVariables.provider;
+      const error = yield* Effect.flip(
+        provider.delete({ ...lifecycle, olds: props, output: releasable }),
+      );
+      expect(error).toBe(refusal);
+    }).pipe(
+      Effect.provideService(DeploymentAccess, staticAccess()),
+      Effect.provideService(
+        ConvexClient,
+        refusing(mock, () => refusal),
+      ),
+    );
+  },
+);
 
 it.effect.each(["read", "diff", "reconcile", "delete"] as const)(
   "refuses owned drift during %s without exposing values or refreshing the snapshot",
