@@ -2704,6 +2704,14 @@ change is a test. Upstream: unrecorded; no linked proposal verified.
 
 ## CLI generation and recovery
 
+### Remove stale optional Convex files
+
+Codegen removes the generated Convex wrappers for `confect/http.ts`,
+`confect/crons.ts`, and `confect/auth.ts` when their sources disappear in a
+project without `confect/app.ts`. Previously the wrappers kept importing
+deleted files. Changeset: `remove-stale-optional-files.md`.
+Upstream: no proposal submitted.
+
 ### Directory order
 
 Codegen's output no longer depends on the order Node lists a directory in. Node's

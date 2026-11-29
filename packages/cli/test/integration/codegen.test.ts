@@ -29,6 +29,69 @@ import * as Record from "effect/Record";
 afterEach(() => vi.unstubAllEnvs());
 
 layer(NodeServices.layer)("built confect codegen", (it) => {
+  it.effect.each([false, true])(
+    "removes generated HTTP, cron, and auth files when their sources disappear (declared: %s)",
+    (declared) =>
+      Effect.gen(function* () {
+        const project = yield* Project.make;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        if (declared) {
+          yield* project.write(
+            "confect/app.ts",
+            'import { App, Env } from "@confect/core"; export default App.make({ env: Env.make("host", {}) });',
+          );
+        }
+        yield* project.write(
+          "confect/http.ts",
+          declared
+            ? 'import { Guard, Http } from "@confect/core"; export default Http.make({ guard: Guard.none });'
+            : 'import { httpRouter } from "convex/server"; export default httpRouter();',
+        );
+        yield* project.write(
+          "confect/crons.ts",
+          'import { CronJobs } from "@confect/server"; export default CronJobs.make();',
+        );
+        yield* project.write(
+          "confect/auth.ts",
+          declared
+            ? 'import { Auth } from "@confect/core"; import app from "./app"; export default Auth.make(app, { providers: [{ domain: Auth.siteUrl(), applicationID: "convex" }] });'
+            : "export default { providers: [] };",
+        );
+        const run = Effect.gen(function* () {
+          const command = yield* project.start("codegen");
+          const exit = yield* command.handle.exitCode;
+          const output = yield* Ref.get(command.output);
+          expect(exit, output).toBe(0);
+          expect(output).toContain("Generated files are up-to-date");
+        }).pipe(Effect.scoped);
+        const outputs = ["http.ts", "crons.ts", "auth.config.ts"];
+        const existing = Effect.filter(outputs, (file) =>
+          fs.exists(path.join(project.root, "convex", file)),
+        );
+        yield* run;
+        const created = yield* existing;
+        expect(created).toEqual(outputs);
+        for (const file of ["http.ts", "crons.ts", "auth.ts"]) {
+          yield* fs.remove(path.join(project.root, "confect", file));
+        }
+        yield* run;
+        const remaining = yield* existing;
+        expect(remaining).toEqual([]);
+
+        if (!declared) {
+          const handWritten = "export default { providers: [] };\n";
+          yield* project.write("convex/auth.config.ts", handWritten);
+          yield* run;
+          const auth = yield* fs.readFileString(
+            path.join(project.root, "convex", "auth.config.ts"),
+          );
+          expect(auth).toBe(handWritten);
+        }
+      }),
+    { timeout: 30000 },
+  );
+
   it.effect(
     "checks previous sections, removes only a failed section manifest and drops undeclared sections",
     () =>

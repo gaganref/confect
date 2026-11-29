@@ -8,7 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as String from "effect/String";
-import { logFileAdded, logFileModified } from "./log.js";
+import { logFileAdded, logFileModified, logFileRemoved } from "./log.js";
 import { ConfectDirectory } from "./ConfectDirectory.js";
 import { ConvexDirectory } from "./ConvexDirectory.js";
 import * as templates from "./templates.js";
@@ -192,18 +192,29 @@ const generateOptionalFile = Effect.fnUntraced(function* (
   const convexDirectory = yield* ConvexDirectory.get;
 
   const confectFilePath = path.join(confectDirectory, confectFile);
-
-  if (!(yield* fs.exists(confectFilePath))) {
+  const convexFilePath = path.join(convexDirectory, convexFile);
+  const hasSource = yield* fs.exists(confectFilePath);
+  if (!hasSource && !(yield* fs.exists(convexFilePath))) {
     return Option.none();
   }
 
-  const convexFilePath = path.join(convexDirectory, convexFile);
   const relativeImportPath = path.relative(
     path.dirname(convexFilePath),
     confectFilePath,
   );
   const moduleImportPath = yield* toModuleImportPath(relativeImportPath);
   const contents = yield* generateContents(moduleImportPath);
+  if (!hasSource) {
+    const existing = yield* fs.readFileString(convexFilePath);
+    const legacy = yield* generateContents(
+      String.replace(/\.js$/, "")(moduleImportPath),
+    );
+    if (existing === contents || existing === legacy) {
+      yield* removePathIfExists(convexFilePath);
+      yield* logFileRemoved(convexFilePath);
+    }
+    return Option.none();
+  }
   const change = yield* writeFileString(convexFilePath, contents);
   return Option.some({ change, convexFilePath });
 });
