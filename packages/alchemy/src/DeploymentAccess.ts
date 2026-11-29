@@ -12,7 +12,11 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { ConvexClient, type ConvexClientError } from "./ConvexClient.js";
+import {
+  ConvexClient,
+  type ConvexClientError,
+  type DeployKey,
+} from "./ConvexClient.js";
 import * as DeploymentName from "./internal/DeploymentName.js";
 import * as Redaction from "./internal/Redaction.js";
 import {
@@ -115,7 +119,9 @@ export class DeploymentAccessRefused extends Schema.TaggedError<
       case "DuplicateDeployment":
         return `Two supplied deploy keys name ${target}. Supply one key for each deployment.`;
       case "InvalidKey":
-        return "The supplied deploy key is not a Convex cloud deploy key such as prod:<deployment>|<secret>.";
+        return this.kind === "local"
+          ? `The admin key of ${target} is longer than the 64 KiB a credential set accepts.`
+          : "The supplied deploy key is not a Convex cloud deploy key such as prod:<deployment>|<secret>.";
       case "KeyUnavailable":
         return "The deploy key could not be read from its configuration.";
       case "NotCloudUrl":
@@ -296,9 +302,40 @@ const grantService = Effect.gen(function* () {
         keyNames: Array.map(leftover, (key) => key.name),
       });
     const keyName = yield* attemptKeyName;
+    const named = (keys: ReadonlyArray<DeployKey>) =>
+      Array.filter(keys, (key) => DeploymentName.isKeyNamed(key.name, keyName));
+    // Whether every listed key under this attempt's name is gone.
+    const removed = (keys: ReadonlyArray<DeployKey>) =>
+      Effect.forEach(
+        keys,
+        (key) =>
+          client
+            .deleteDeployKey(name, key.name)
+            .pipe(Effect.catchTag("ConvexNotFound", () => Effect.void)),
+        { discard: true },
+      ).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
     // The client adds the returned key to the run's redaction set and compares
     // it with the login before it returns, so neither value leaves it.
-    const created = yield* client.createDeployKey(name, { name: keyName });
+    const created = yield* client.createDeployKey(name, { name: keyName }).pipe(
+      // Convex returned a key the set refused as too long and the client found
+      // it is not the login, which it fails as InvalidResponse, so the key is
+      // minted and deleted. When the delete fails, the next run's leftover
+      // check names it. A key that is the login fails as InvalidConfiguration
+      // and nothing is deleted, since a row under this name may be the grant.
+      Effect.tapError((error) =>
+        error._tag === "ConvexApiError" &&
+        error.code === "InvalidResponse" &&
+        Schema.is(Redaction.CredentialTooLong)(error.cause)
+          ? client.listDeployKeys(name).pipe(
+              Effect.flatMap((keys) => removed(named(keys))),
+              Effect.ignore,
+            )
+          : Effect.void,
+      ),
+    );
     const use = Effect.sync(() => {
       issued.set(name, created.deployKey);
       return created.deployKey;
@@ -318,9 +355,7 @@ const grantService = Effect.gen(function* () {
         cause: after.failure,
       });
     }
-    const minted = Array.filter(after.success, (key) =>
-      DeploymentName.isKeyNamed(key.name, keyName),
-    );
+    const minted = named(after.success);
     // Convex documents that a key created under an OAuth grant uses the same
     // token, and it deletes keys by name, so when the returned key is the login
     // a row under this name may be the grant and deleting it could revoke it.
@@ -331,17 +366,7 @@ const grantService = Effect.gen(function* () {
         reason: "LoginKeyListed",
       });
     if (minted.length > 0) {
-      const deleted = yield* Effect.forEach(
-        minted,
-        (key) =>
-          client
-            .deleteDeployKey(name, key.name)
-            .pipe(Effect.catchTag("ConvexNotFound", () => Effect.void)),
-        { discard: true },
-      ).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      );
+      const deleted = yield* removed(minted);
       return yield* DeploymentGrantUnproven.make({
         deploymentName: name,
         keyName,
@@ -384,7 +409,9 @@ const keyService = (supplied: ReadonlyArray<SuppliedKey>) =>
           const key = Config.isConfig(each)
             ? yield* each.pipe(Effect.mapError(() => refused("KeyUnavailable")))
             : each;
-          yield* credentials.add(key);
+          yield* credentials
+            .add(key)
+            .pipe(Effect.mapError(() => refused("InvalidKey")));
           const name = key.pipe(Redacted.value, DeploymentName.ofDeployKey);
           if (Option.isNone(name)) return yield* refused("InvalidKey");
           if (keys.has(name.value))
@@ -419,15 +446,11 @@ const localService = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* dataDirectories;
-  const refused = (target: {
-    readonly deploymentName?: string;
-    readonly url?: string;
-  }) =>
-    DeploymentAccessRefused.make({
-      kind: "local",
-      reason: "UnknownDeployment",
-      ...target,
-    });
+  const credentials = yield* Redaction.credentials;
+  const refused = (
+    target: { readonly deploymentName?: string; readonly url?: string },
+    reason: DeploymentAccessRefused["reason"] = "UnknownDeployment",
+  ) => DeploymentAccessRefused.make({ kind: "local", reason, ...target });
   const provide = <A, E>(
     effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>,
   ) =>
@@ -435,6 +458,15 @@ const localService = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
     );
+  // A key is registered as soon as it is read, so a step that runs before
+  // the push, such as `prepare`, cannot print it either.
+  const registered =
+    (target: { readonly deploymentName?: string; readonly url?: string }) =>
+    (key: Redacted.Redacted<string>) =>
+      credentials.add(key).pipe(
+        Effect.mapError(() => refused(target, "InvalidKey")),
+        Effect.as(key),
+      );
   return DeploymentAccess.of({
     kind: "local",
     api: (url) =>
@@ -442,14 +474,14 @@ const localService = Effect.gen(function* () {
         Effect.flatMap(
           Option.match({
             onNone: () => Effect.fail(refused({ url })),
-            onSome: (key) =>
-              Effect.succeed<Redacted.Redacted<string> | undefined>(key),
+            onSome: registered({ url }),
           }),
         ),
       ),
     deployKey: ({ name }) =>
       provide(adminKey(name, directory(name))).pipe(
         Effect.mapError(() => refused({ deploymentName: name })),
+        Effect.flatMap(registered({ deploymentName: name })),
       ),
   });
 });

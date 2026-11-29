@@ -100,7 +100,7 @@ const checkHealth = Effect.fn("Code.checkHealth")(function* (
 ) {
   const client = yield* ConvexClient;
   const credentials = yield* Redaction.credentials;
-  yield* credentials.add(key);
+  yield* credentials.add(key).pipe(Effect.orDie);
   const answer = yield* client.runFunction(url, key, HEALTH, {}).pipe(
     Effect.mapError((error) =>
       HealthCheckFailed.make({ expected, detail: error._tag }),

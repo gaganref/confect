@@ -38,6 +38,10 @@ import * as Context from "effect/Context";
 import * as Arr from "effect/Array";
 import { providerForMode } from "alchemy/Provider";
 import { processEnvironment } from "../src/internal/CommandRunner";
+import * as Redaction from "@confect/alchemy/Redaction";
+import * as Cause from "effect/Cause";
+import * as Exit from "effect/Exit";
+import { assertIs } from "./internal/assertIs";
 
 const unexpectedRequests: string[] = [];
 const rejectRequest = (
@@ -299,6 +303,276 @@ process.exit(1);`,
       }).pipe(Effect.scoped),
   );
 });
+
+interface CallerSetRun {
+  readonly credentials: Redaction.Credentials["Service"];
+  readonly read: Effect.Effect<Exit.Exit<unknown, unknown>>;
+  readonly push: Effect.Effect<Exit.Exit<unknown, unknown>>;
+}
+
+// Live providers given a credential set the caller made, with a `convex` CLI
+// that runs `cli` and a management API that answers with `answer`.
+const callerSetRun = <A, E>(
+  options: {
+    readonly cli: string;
+    readonly answer: () => Response;
+  },
+  body: (run: CallerSetRun) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    const fetch: typeof globalThis.fetch = Object.assign(
+      (...[input]: Parameters<typeof globalThis.fetch>) => {
+        const url = input instanceof Request ? input.url : String(input);
+        return url === "https://api.convex.dev/v1/projects/1"
+          ? Promise.resolve(options.answer())
+          : rejectRequest(input);
+      },
+      { preconnect: () => undefined },
+    );
+    const services = yield* Layer.build(stackEnvironment(fetch));
+    return yield* Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({
+        prefix: "confect-providers-caller-",
+      });
+      const convex = path.join(cwd, "node_modules", "convex");
+      yield* fs.makeDirectory(convex, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(convex, "package.json"),
+        '{"name":"convex","bin":{"convex":"cli.js"}}',
+      );
+      yield* fs.writeFileString(path.join(convex, "cli.js"), options.cli);
+      const dotAlchemy = yield* fs.makeTempDirectoryScoped({
+        prefix: "confect-providers-caller-state-",
+      });
+      const credentials = yield* Redaction.make;
+      const run = yield* Layer.build(
+        Convex.providers({
+          token: Redacted.make(callerLogin),
+          access: Convex.DeploymentAccess.deployKey(
+            Redacted.make("prod:happy-otter-123|supplied-key-text"),
+          ),
+          credentials,
+        }).pipe(
+          Layer.provide(
+            Layer.succeed(AlchemyContext, {
+              dotAlchemy,
+              dev: false,
+              adopt: false,
+            }),
+          ),
+        ),
+      );
+      const collection = yield* Providers.pipe(Effect.provideContext(run));
+      const projectProvider = collection.get(Convex.Project.Type);
+      const codeProvider = collection.get(Convex.Code.Type);
+      assert(projectProvider !== undefined && codeProvider !== undefined);
+      const projects = yield* providerForMode(projectProvider, "live");
+      const code = yield* providerForMode(codeProvider, "live");
+      assert(projects?.read !== undefined && code !== undefined);
+      const platform = yield* processEnvironment.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv(),
+        ),
+      );
+      const read = projects
+        .read({
+          ...lifecycle,
+          olds: { teamId: 10, name: "example" },
+          output: {
+            projectId: 1,
+            teamId: 10,
+            name: "example",
+            slug: "example",
+          },
+        })
+        .pipe(Effect.exit);
+      const push = code
+        .reconcile({
+          ...lifecycle,
+          news: {
+            deployment: {
+              name: "happy-otter-123",
+              url: "https://happy-otter-123.convex.cloud",
+            },
+            cwd,
+          },
+          olds: undefined,
+          output: undefined,
+        })
+        .pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({
+              ...platform,
+              HOME: dotAlchemy,
+              USERPROFILE: dotAlchemy,
+              LOCALAPPDATA: dotAlchemy,
+            }),
+          ),
+          Effect.exit,
+        );
+      return yield* body({ credentials, read, push });
+    }).pipe(Effect.provideContext(services));
+  }).pipe(Effect.scoped);
+
+const callerLogin = "OpaqueManagementLogin0123456789";
+// Alphanumeric, so a management error could carry it as its server code.
+const callerSecret = "VendorSecret0123456789";
+const callerSecretBase64 = "VmVuZG9yU2VjcmV0MDEyMzQ1Njc4OQ==";
+
+describe("providers with a caller's credential set", () => {
+  it.live(
+    "masks a secret the caller adds after the providers are built in a management error and in CLI output",
+    () =>
+      callerSetRun(
+        {
+          cli: `const { writeSync } = require('node:fs');
+writeSync(1, 'Using ${callerSecret}\\n');
+writeSync(2, 'Sent ${callerSecretBase64}\\n');
+process.exit(1);`,
+          answer: () => Response.json({ code: callerSecret }, { status: 400 }),
+        },
+        ({ credentials, read, push }) =>
+          Effect.gen(function* () {
+            yield* credentials.add(Redacted.make(callerSecret));
+            const refused = yield* read;
+            assertIs(refused, Exit.isFailure);
+            expect(Cause.squash(refused.cause)).toEqual(
+              ConvexApiError.make({
+                operation: "getProject",
+                status: 400,
+                code: "HttpError",
+              }),
+            );
+            const pushed = yield* push;
+            assertIs(pushed, Exit.isFailure);
+            expect(Cause.squash(pushed.cause)).toMatchObject({
+              _tag: "CommandError",
+              stdout: "Using <REDACTED>\n",
+              stderr: "Sent <REDACTED>==\n",
+            });
+            for (const shown of [
+              inspect(refused, { depth: null }),
+              inspect(pushed, { depth: null }),
+            ]) {
+              expect(shown).not.toContain(callerSecret);
+              expect(shown).not.toContain("VmVuZG9yU2VjcmV0MDEyMzQ1Njc4OQ");
+            }
+          }),
+      ),
+  );
+
+  it.live("adds the login a management call resolved to the caller's set", () =>
+    callerSetRun(
+      {
+        cli: "process.exit(1);",
+        answer: () => Response.json(testProject()),
+      },
+      ({ credentials, read }) =>
+        Effect.gen(function* () {
+          expect(credentials.redact(`Login ${callerLogin} refused`)).toBe(
+            `Login ${callerLogin} refused`,
+          );
+          const resolved = yield* read;
+          assertIs(resolved, Exit.isSuccess);
+          expect(credentials.redact(`Login ${callerLogin} refused`)).toBe(
+            "Login <REDACTED> refused",
+          );
+        }),
+    ),
+  );
+});
+
+it.live("masks the local admin key in the output of a failing prepare", () =>
+  Effect.gen(function* () {
+    const services = yield* Layer.build(stackEnvironment());
+    return yield* Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dotAlchemy = yield* fs.makeTempDirectoryScoped({
+        prefix: "confect-providers-local-key-",
+      });
+      const name = "confect-deployment-0123456789abcdef01234567";
+      const adminKey = `${name}|0a1b2c3d4e5f6789`;
+      const directory = path.join(dotAlchemy, "convex", "test", "test", name);
+      yield* fs.makeDirectory(directory, { recursive: true });
+      const identity = yield* Schema.encodeEffect(
+        Schema.fromJsonString(Schema.Unknown),
+      )({
+        name,
+        version: "precompiled-2026-10-28-cccbade",
+        instanceSecret: "00ff",
+        adminKey,
+        ports: { port: 3300, sitePort: 3301 },
+      });
+      yield* fs.writeFileString(
+        path.join(directory, "identity.json"),
+        identity,
+      );
+      const run = yield* Layer.build(
+        Convex.providers().pipe(
+          Layer.provide(
+            Layer.succeed(AlchemyContext, {
+              dotAlchemy,
+              dev: true,
+              adopt: false,
+            }),
+          ),
+        ),
+      );
+      const codeProvider = (yield* Providers.pipe(
+        Effect.provideContext(run),
+      )).get(Convex.Code.Type);
+      assert(codeProvider !== undefined);
+      const code = yield* providerForMode(codeProvider, "local");
+      assert(code !== undefined);
+      const platform = yield* processEnvironment.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv(),
+        ),
+      );
+      const pushed = yield* code
+        .reconcile({
+          ...lifecycle,
+          news: {
+            deployment: { name, url: "http://127.0.0.1:3300" },
+            cwd: dotAlchemy,
+            prepare: {
+              command: process.execPath,
+              args: ["-e", `console.log("Key ${adminKey}"); process.exit(1);`],
+            },
+          },
+          olds: undefined,
+          output: undefined,
+        })
+        .pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({
+              ...platform,
+              HOME: dotAlchemy,
+              USERPROFILE: dotAlchemy,
+              LOCALAPPDATA: dotAlchemy,
+            }),
+          ),
+          Effect.exit,
+        );
+      assertIs(pushed, Exit.isFailure);
+      expect(Cause.squash(pushed.cause)).toMatchObject({
+        _tag: "CommandError",
+        operation: "prepare",
+        stdout: "Key <REDACTED>\n",
+      });
+      expect(inspect(pushed, { depth: null })).not.toContain(
+        "0a1b2c3d4e5f6789",
+      );
+    }).pipe(Effect.provideContext(services));
+  }).pipe(Effect.scoped),
+);
 
 const Token = Schema.Struct({ token: Schema.RedactedFromValue(Schema.String) });
 let profileNumber = 0;

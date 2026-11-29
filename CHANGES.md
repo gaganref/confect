@@ -454,6 +454,37 @@ reworks the kernel's redaction walk for this case. Changeset:
 `secret-detection-through-checks.md`. Upstream: fork only, as secret detection
 serves the fork's test kernel.
 
+## Secret sides checked in Convex's place
+
+Convex's validator prints the whole value it refuses, so a function whose
+arguments or return held a secret leaked it whenever Convex refused that side:
+a malformed call echoed its own secret, and a return with an ID from the wrong
+table printed the released secret to the caller, the function log and log
+streams. The local backend, convex-test and the kernel's convex-test-shaped
+check all did. A side whose schema holds a secret now registers no Convex
+validator, and Confect checks it in the handler as Convex would: exactly one
+argument, the validator Convex would have run, with own properties only,
+records without their undefined values and a pending commit timestamp read as
+the largest int64, an ID only when `db.normalizeId` returns it unchanged, and a
+secret return only once `convexToJson` can write it. Its refusal reads as
+Convex's own `ArgumentValidationError` or `ReturnsValidationError`, with the
+path and the validator, every literal on the side left out, but no value and
+no stack. A failure of the function's own schema on that side, decoding the
+arguments or encoding the return, is the same refusal, never the
+`SchemaError`, which holds the value. An HTTP route whose request schema holds a
+secret reports its refusal to an `ErrorReporter` without the request. It is a `ConvexError` whose data's `_tag` is
+`@confect/server/SecretSideRefused`, by which an HTTP route recognises a nested
+call's refusal and answers 400 as it does for Convex's own. At registration a
+secret side meets Convex's push rules for field names, and an action's secret
+side that holds an ID, or any secret side that holds a function handle, is
+refused. Codegen's `forward` passes every argument through, so the count
+reaches the handler. The check, its printer and the push rules are
+`@confect/core/ValidatorCheck`, the port of the backend's validator check that
+the kernel used for sinks and that the local-backend differential compares
+with the backend; `local-backend/secretSides.test.ts` compares each rule above
+with the backend through pairs of fixture functions. Changeset:
+`secret-sides-skip-convex-validators.md`. Upstream: Unrecorded.
+
 ## Test kernel snapshots
 
 The kernel exports its committed state as snapshot bytes and restores them into
@@ -2177,6 +2208,76 @@ when the deployment lists no key under its name.
 Changeset: `alchemy-deployment-access.md`.
 Upstream: not planned; the Alchemy providers are fork-only.
 
+### Share the run's credential set with the caller
+
+Frame needs one redaction set per deploy run that covers its own secrets as
+well as the Convex login and keys. The set lived in an internal module that the
+export map hides, and `Convex.providers()` always provided a set of its own, so
+a set from the caller never reached the providers' boundaries.
+
+The module is now public as `@confect/alchemy/Redaction`, also reachable as
+`Convex.Redaction`. It exports five names: `CredentialTooLong`, `Credentials`,
+`make`, `redact` and `redaction`. `make` returns a new, empty set. `Convex.providers({ credentials })`
+redacts against the set it is given, so a value the caller adds after the
+layer is built is redacted in fork errors and CLI output, and the caller's set
+redacts the login the providers resolved. A set refuses a credential longer
+than 64 KiB in UTF-8, not counting a `Bearer ` or `Convex ` scheme, with
+`CredentialTooLong`, which carries only the size. The bound keeps every masked
+form at most 196,608 characters long. A key past it fails `runFunction` and
+each deployment request with `ConvexApiError` and code `InvalidRequest`. A key
+`create_deploy_key` returns past it fails with `InvalidResponse` when it is not
+the management login, and the grant check then tries to delete the key listed
+under the name it asked for. That cleanup is best effort. When its listing or
+delete fails, and the next grant check lists the leftover key, that check
+refuses with `LeftoverKeys` and names it, and the operator checks and deletes it
+in the Convex dashboard before running again. A returned key that is the login fails with `InvalidConfiguration`, and
+nothing is deleted, because a key listed under that name may be the grant
+itself. A local admin key past it fails a push and a deployment request
+with `DeploymentAccessRefused` and reason `InvalidKey`. The
+runner keeps the last 1 MiB of each
+stream of a `prepare` or `convex deploy` and discards it when the command
+succeeds. On failure it finds every credential in the whole kept text and shows
+the last 8,192 characters with each one masked. A credential that starts before
+those characters and ends inside them is masked whole, so a multiline value the
+cut falls inside leaves no line visible. A stream past 1 MiB never shows its
+first 196,608 characters, where the rest of a credential the limit cut can sit.
+The runner finds the credentials only in a set that `make` from the same copy
+of the package made. When the stream is within 1 MiB it asks any other set,
+such as a wrapper that forwards to one, to redact the whole kept text. It shows
+that result whole if it is at most 8,192 characters, so a stream that redaction
+shortens to fit loses nothing, and otherwise its last 8,192 characters. For a
+stream past 1 MiB it does not call such a set, and it shows only
+`Omitted: the output passed the 1 MiB capture limit, and the credential set
+could not be checked against the cut.`, because the rest of a credential the
+limit cut could show.
+The runner reads the stream as UTF-8 and keeps a leading byte order mark, so a
+credential that starts with one still matches. Without
+`credentials` the providers build the same graph as before. Build one provider
+graph per memo map. A second graph in the same memo map is not supported,
+because it can run on the first graph's providers and credential set, so its
+`token`, `access` and `credentials` may not take effect. Issue
+gaganref/confect#253 records that limit.
+
+Five redaction gaps close for every caller. `redact` masks the whole of
+overlapping matches, so a secret that starts with another leaves no suffix
+visible. A secret with an unpaired surrogate is masked as written and as UTF-8
+writes it, with U+FFFD in place of the surrogate, also percent-encoded, and no
+longer makes every later `redact` call throw. `redact` finds each form by plain
+text search instead of a regular expression built from it, so a long secret,
+such as 16,384 characters of `+` and `/`, no longer makes every `redact` throw
+a `SyntaxError` whose message quotes the secret percent-encoded. A secret's
+forms after a `|` are the text after its first and after its second `|`, the
+login a deploy key wraps and the token a login wraps, instead of the text after
+every `|`. With every `|`, one 60,009-byte secret with 6,000 separators made a
+`redact` call take 4.5 s and 2.4 GiB. Each match joins one array of a number per
+character of the text, so a form that occurs often costs no memory per match.
+The local `DeploymentAccess` adds the admin key to the set when it obtains the
+key for a request or a push, and a push obtains it before `prepare` runs, so a
+failed `prepare` that prints it shows it masked.
+
+Changeset: `alchemy-public-redaction.md`.
+Upstream: not planned; the Alchemy providers are fork-only.
+
 ### Supply open mount settings from the deployment
 
 `Backend.mounts` takes each mount's open settings from the generated manifest
@@ -2400,7 +2501,8 @@ draining to one second after CLI exit so inherited pipes cannot hang the push.
 Retain redacted output and the signal name when the CLI dies on a signal.
 Cover unpadded base64, base64url, lowercase percent escapes and embedded encoded
 keys at every byte alignment. Preserve text after JSON escapes and closing
-parentheses. Keep only the 8,192-character buffer, without an unused margin.
+parentheses. Keep each stream's last 1 MiB and show at most its last 8,192
+characters, redacted only when the command fails.
 Changeset: `alchemy-push-diagnostics.md`. Upstream: planned; no proposal submitted.
 
 A failed `prepare` command carries the same redacted tails, drain deadline and

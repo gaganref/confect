@@ -7,6 +7,7 @@ import {
   type DeployKey,
 } from "@confect/alchemy/ConvexClient";
 import * as EnvironmentVariables from "@confect/alchemy/EnvironmentVariables";
+import * as Redaction from "@confect/alchemy/Redaction";
 import { AlchemyContext } from "alchemy/AlchemyContext";
 import { Stack } from "alchemy/Stack";
 import * as Array from "effect/Array";
@@ -271,6 +272,38 @@ describe("DeploymentAccess grant", () => {
   );
 
   it.effect(
+    "deletes the key minted with a value past 64 KiB and fails as an invalid response, so a retry succeeds",
+    () => {
+      const mock = mockClient({ oauthToken: "oauth-login-token" });
+      const oversized = ConvexApiError.make({
+        cause: Redaction.CredentialTooLong.make({ size: 65_537 }),
+        operation: "createDeployKey",
+        status: 200,
+        code: "InvalidResponse",
+      });
+      mock.client.createDeployKey.mockImplementationOnce((_name, input) =>
+        Effect.suspend(() => {
+          mock.state.keys.push(listedKey({ id: 4, name: input.name }));
+          return Effect.fail(oversized);
+        }),
+      );
+      mock.state.keys = [listedKey({ id: 3, name: "ci" })];
+      return withAccess(DeploymentAccess.grant, mock, (service) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(service.deployKey(deployment));
+          expect(error).toBe(oversized);
+          expect(ids(mock)).toEqual([3]);
+          const key = yield* service.deployKey(deployment);
+          expect(Redacted.value(key)).toBe(
+            "dev:happy-otter-123|oauth-login-token",
+          );
+          expect(mock.client.createDeployKey).toHaveBeenCalledTimes(2);
+        }),
+      );
+    },
+  );
+
+  it.effect(
     "names the attempt's key when the second listing fails, and a retry refuses on it",
     () => {
       const mock = mockClient({
@@ -517,70 +550,87 @@ describe("DeploymentAccess deployKey", () => {
 });
 
 describe("DeploymentAccess local", () => {
+  const name = "confect-deployment-0123456789abcdef01234567";
+  const local = { name, url: "http://127.0.0.1:3300" };
+
+  /**
+   * Run `body` with the local service over a fresh Alchemy home, and `write`,
+   * which records `adminKey` as the local backend's identity.
+   */
+  const withLocal = <A, E>(
+    body: (
+      service: DeploymentAccess.DeploymentAccess["Service"],
+      write: (adminKey: string) => Effect.Effect<void>,
+    ) => Effect.Effect<A, E>,
+  ) =>
+    Effect.gen(function* () {
+      const node = yield* Layer.build(NodeServices.layer);
+      return yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dotAlchemy = yield* fs.makeTempDirectoryScoped({
+          prefix: "confect-local-access-",
+        });
+        const directory = path.join(dotAlchemy, "convex", "notes", "dev", name);
+        const write = (adminKey: string) =>
+          Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+            name,
+            version: "precompiled-2026-10-28-cccbade",
+            instanceSecret: "00ff",
+            adminKey,
+            ports: { port: 3300, sitePort: 3301 },
+          }).pipe(
+            Effect.flatMap((identity) =>
+              fs
+                .makeDirectory(directory, { recursive: true })
+                .pipe(
+                  Effect.andThen(
+                    fs.writeFileString(
+                      path.join(directory, "identity.json"),
+                      identity,
+                    ),
+                  ),
+                ),
+            ),
+            Effect.orDie,
+          );
+        const services = yield* Layer.build(
+          DeploymentAccess.localLayer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(AlchemyContext, {
+                  dotAlchemy,
+                  dev: true,
+                  adopt: false,
+                }),
+                Layer.succeed(Stack, {
+                  name: "notes",
+                  stage: "dev",
+                  resources: {},
+                  bindings: {},
+                  actions: {},
+                }),
+              ),
+            ),
+          ),
+        );
+        const service = yield* DeploymentAccess.DeploymentAccess.pipe(
+          Effect.provideContext(services),
+        );
+        return yield* body(service, write);
+      }).pipe(Effect.provideContext(node));
+    }).pipe(Effect.scoped);
+
   it.effect(
     "reads the admin key of the local deployment on every request",
     () =>
-      Effect.gen(function* () {
-        const node = yield* Layer.build(NodeServices.layer);
-        return yield* Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const dotAlchemy = yield* fs.makeTempDirectoryScoped({
-            prefix: "confect-local-access-",
-          });
-          const name = "confect-deployment-0123456789abcdef01234567";
-          const local = { name, url: "http://127.0.0.1:3300" };
-          const directory = path.join(
-            dotAlchemy,
-            "convex",
-            "notes",
-            "dev",
-            name,
-          );
-          const write = (adminKey: string) =>
-            Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-              name,
-              version: "precompiled-2026-10-28-cccbade",
-              instanceSecret: "00ff",
-              adminKey,
-              ports: { port: 3300, sitePort: 3301 },
-            }).pipe(
-              Effect.flatMap((identity) =>
-                fs.writeFileString(
-                  path.join(directory, "identity.json"),
-                  identity,
-                ),
-              ),
-            );
-          const services = yield* Layer.build(
-            DeploymentAccess.localLayer.pipe(
-              Layer.provide(
-                Layer.mergeAll(
-                  Layer.succeed(AlchemyContext, {
-                    dotAlchemy,
-                    dev: true,
-                    adopt: false,
-                  }),
-                  Layer.succeed(Stack, {
-                    name: "notes",
-                    stage: "dev",
-                    resources: {},
-                    bindings: {},
-                    actions: {},
-                  }),
-                ),
-              ),
-            ),
-          );
-          const service = yield* DeploymentAccess.DeploymentAccess.pipe(
-            Effect.provideContext(services),
-          );
+      withLocal((service, write) =>
+        Effect.gen(function* () {
           const reveal = (key: Redacted.Redacted<string> | undefined) =>
             key === undefined ? undefined : Redacted.value(key);
           const missing = yield* Effect.flip(service.deployKey(local));
           assert(missing._tag === "DeploymentAccessRefused");
           expect(missing.reason).toBe("UnknownDeployment");
-          yield* fs.makeDirectory(directory, { recursive: true });
           for (const adminKey of [`${name}|0a1b2c`, `${name}|3d4e5f`]) {
             yield* write(adminKey);
             const push = yield* service.deployKey(local);
@@ -593,8 +643,35 @@ describe("DeploymentAccess local", () => {
           );
           assert(elsewhere._tag === "DeploymentAccessRefused");
           expect(elsewhere.reason).toBe("UnknownDeployment");
-        }).pipe(Effect.provideContext(node));
-      }),
+        }),
+      ),
+  );
+
+  it.effect(
+    "refuses an admin key past 64 KiB for a push and a request as an invalid key",
+    () =>
+      withLocal((service, write) =>
+        Effect.gen(function* () {
+          yield* write(`${name}|${Str.repeat(65_536)("0")}`);
+          for (const request of [
+            service.deployKey(local),
+            service.api(local.url),
+          ]) {
+            const exit = yield* Effect.exit(request);
+            assertIs(exit, Exit.isFailure);
+            expect(Cause.hasDies(exit.cause)).toBe(false);
+            expect(Cause.squash(exit.cause)).toMatchObject({
+              _tag: "DeploymentAccessRefused",
+              kind: "local",
+              reason: "InvalidKey",
+            });
+            expect(Cause.squash(exit.cause)).toHaveProperty(
+              "message",
+              expect.stringContaining("longer than the 64 KiB"),
+            );
+          }
+        }),
+      ),
   );
 });
 
@@ -627,6 +704,10 @@ describe("DeploymentAccess grant outcomes", () => {
      * A failed answer to the listing with this index, counting from 0.
      */
     readonly failListing?: (listing: number) => Response | undefined;
+    /**
+     * A failed answer to every delete, which then removes nothing.
+     */
+    readonly failDelete?: Response;
   }
 
   /**
@@ -674,6 +755,7 @@ describe("DeploymentAccess grant outcomes", () => {
           state.rows.push(...(api.adds?.(body.name!, state.creates++) ?? []));
           return Response.json({ deployKey: api.returned });
         case "/v1/deployments/happy-otter-123/delete_deploy_key":
+          if (api.failDelete !== undefined) return api.failDelete;
           state.deleted.push(body.id!);
           state.rows = Array.filter(state.rows, (row) => row.name !== body.id);
           return new Response(null, { status: 200 });
@@ -1094,6 +1176,104 @@ describe("DeploymentAccess grant outcomes", () => {
           spans,
         ])
           expect(text).not.toContain(mintedSecret);
+      }),
+  );
+
+  // The set refuses a credential past 65,536 bytes. A login of exactly that
+  // size is accepted, and the key `dev:happy-otter-123|<login>` is not.
+  const maximumLogin = `project:team-a:project-b|${Str.repeat(65_511)("L")}`;
+  const oversizedMinted = `dev:happy-otter-123|${Str.repeat(65_520)("M")}`;
+  const deleteRequests = (fake: ReturnType<typeof fakeApi>) =>
+    Array.filter(fake.state.requests, (request) =>
+      Str.endsWith("/delete_deploy_key")(request),
+    );
+
+  it.effect(
+    "deletes nothing when create_deploy_key returns the login as a key past 64 KiB",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeApi({
+          returned: `dev:happy-otter-123|${maximumLogin}`,
+          adds: (name) => [attempt(name)],
+        });
+        const { exit } = yield* grantRun(
+          fake,
+          (service) => service.deployKey(deployment),
+          maximumLogin,
+        );
+        expect(deleteRequests(fake)).toEqual([]);
+        expect(fake.state.rows).toHaveLength(1);
+        assertIs(exit, Exit.isFailure);
+        const error = Cause.squash(exit.cause);
+        assertIs(error, Schema.is(ConvexApiError));
+        expect(error).toMatchObject({
+          operation: "createDeployKey",
+          code: "InvalidConfiguration",
+        });
+        expect(error.cause).toBeInstanceOf(Redaction.CredentialTooLong);
+        expect(inspect(exit, { depth: null })).not.toContain(
+          Str.repeat(16)("L"),
+        );
+      }),
+  );
+
+  it.effect(
+    "deletes the distinct key past 64 KiB that create_deploy_key minted",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeApi({
+          returned: oversizedMinted,
+          adds: (name, create) => (create === 0 ? [attempt(name)] : []),
+        });
+        const first = yield* grantRun(fake, (service) =>
+          service.deployKey(deployment),
+        );
+        assertIs(first.exit, Exit.isFailure);
+        const error = Cause.squash(first.exit.cause);
+        assertIs(error, Schema.is(ConvexApiError));
+        expect(error).toMatchObject({
+          operation: "createDeployKey",
+          code: "InvalidResponse",
+        });
+        expect(error.cause).toBeInstanceOf(Redaction.CredentialTooLong);
+        expect(deleteRequests(fake)).toHaveLength(1);
+        expect(fake.state.deleted).toEqual([
+          expect.stringMatching(/^confect-alchemy-access-[0-9a-f]{32}$/),
+        ]);
+        expect(fake.state.rows).toEqual([]);
+        expect(inspect(first.exit, { depth: null })).not.toContain(
+          Str.repeat(16)("M"),
+        );
+      }),
+  );
+
+  it.effect(
+    "names the distinct key past 64 KiB on a retry when its delete failed",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeApi({
+          returned: oversizedMinted,
+          adds: (name) => [attempt(name)],
+          failDelete: new Response(null, { status: 503 }),
+        });
+        const first = yield* grantRun(fake, (service) =>
+          service.deployKey(deployment),
+        );
+        assertIs(first.exit, Exit.isFailure);
+        expect(Cause.squash(first.exit.cause)).toMatchObject({
+          _tag: "ConvexApiError",
+          code: "InvalidResponse",
+        });
+        expect(deleteRequests(fake)).toHaveLength(1);
+        const [left] = Array.map(fake.state.rows, (each) => each.name);
+        const retry = yield* grantRun(fake, (service) =>
+          service.deployKey(deployment),
+        );
+        assertIs(retry.exit, Exit.isFailure);
+        const refused = Cause.squash(retry.exit.cause);
+        assert(Schema.is(DeploymentAccess.DeploymentGrantRefused)(refused));
+        expect(refused.reason).toBe("LeftoverKeys");
+        expect(refused.keyNames).toEqual([left]);
       }),
   );
 });

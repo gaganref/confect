@@ -172,7 +172,9 @@ const errorMessage = (error: {
   readonly serverCode?: string;
 }) => {
   if (error.operation === "configure" && error.code === "InvalidConfiguration")
-    return credentialsHint(error.cause);
+    return Schema.is(Redaction.CredentialTooLong)(error.cause)
+      ? "The supplied Convex management login is longer than 64 KiB in UTF-8, the most a credential set accepts."
+      : credentialsHint(error.cause);
   const classification =
     error.status === undefined ? error.code : `${error.status}, ${error.code}`;
   const serverCode =
@@ -412,7 +414,15 @@ const make = Effect.fn("ConvexClient.make")(function* (options?: {
           }),
         ),
       ));
-    yield* credentials.add(token);
+    yield* credentials.add(token).pipe(
+      Effect.mapError((cause) =>
+        ConvexApiError.make({
+          cause,
+          operation: "configure",
+          code: "InvalidConfiguration",
+        }),
+      ),
+    );
     return token;
   });
   const bearer = (token: Redacted.Redacted<string>) =>
@@ -442,7 +452,13 @@ const make = Effect.fn("ConvexClient.make")(function* (options?: {
     authorization: Redacted.Redacted<string>,
     body?: unknown,
   ) {
-    yield* credentials.add(authorization);
+    yield* credentials
+      .add(authorization)
+      .pipe(
+        Effect.mapError((cause) =>
+          ConvexApiError.make({ cause, operation, code: "InvalidRequest" }),
+        ),
+      );
     let request = HttpClientRequest.make(method)(url).pipe(
       HttpClientRequest.setHeader(
         "authorization",
@@ -565,7 +581,13 @@ const make = Effect.fn("ConvexClient.make")(function* (options?: {
     componentPath?: string,
   ) {
     const operation = "runFunction";
-    yield* credentials.add(key);
+    yield* credentials
+      .add(key)
+      .pipe(
+        Effect.mapError((cause) =>
+          ConvexApiError.make({ cause, operation, code: "InvalidRequest" }),
+        ),
+      );
     const deploymentUrlResult = yield* deploymentUrl(operation, url);
     const origin = pipe(deploymentUrlResult, String.replace(/\/api\/v1$/, ""));
     const request = yield* HttpClientRequest.post(
@@ -883,11 +905,21 @@ const make = Effect.fn("ConvexClient.make")(function* (options?: {
         Schema.Struct({ deployKey: Schema.String }),
       );
       const deployKey = Redacted.make(created.deployKey);
-      yield* credentials.add(deployKey);
-      return {
-        deployKey,
-        reusesLogin: reusesLogin(created.deployKey, Redacted.value(login)),
-      };
+      const reuses = reusesLogin(created.deployKey, Redacted.value(login));
+      yield* credentials.add(deployKey).pipe(
+        Effect.mapError((cause) =>
+          ConvexApiError.make({
+            cause,
+            operation,
+            status: response.status,
+            // A key that is the login is too long only because the login,
+            // which the set accepted, fills the limit with the key's
+            // `dev:<deployment>|` prefix added. Convex minted nothing.
+            code: reuses ? "InvalidConfiguration" : "InvalidResponse",
+          }),
+        ),
+      );
+      return { deployKey, reusesLogin: reuses };
     }),
     listDeployKeys: Effect.fn("ConvexClient.listDeployKeys")((name: string) =>
       management(
