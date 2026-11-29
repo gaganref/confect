@@ -1,4 +1,6 @@
+import * as Assert from "node:assert";
 import * as Util from "node:util";
+import { expect } from "vitest";
 import * as Cause from "effect/Cause";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
@@ -17,14 +19,11 @@ export interface Leak {
   readonly secret: string;
   readonly thrown: () => unknown;
   /**
-   * What the kit's report carries: the inspector's text with the secret
-   * replaced, or the marker in its place.
-   */
-  readonly outcome: "text" | "marker";
-  /**
-   * Whether vitest's own reporter prints the secret of the raw failure. An
-   * error whose cause is itself is left out, since the reporter prints its
-   * chain thousands of times.
+   * Whether vitest's default reporter prints the secret of the raw failure. It
+   * prints `processError`'s diff but not the pretty-format text of `actual` and
+   * `expected` that `processError` sends with it, which other reporters
+   * receive. An error whose cause is itself is left out, since the reporter
+   * prints its chain thousands of times.
    */
   readonly reporter: boolean;
 }
@@ -103,6 +102,18 @@ const errorReading = (key: "name" | "cause", token: string): Error => {
   return error;
 };
 
+/**
+ * The error `assertion` throws, as a test's assertion throws it.
+ */
+const caught = (assertion: () => void): unknown => {
+  try {
+    assertion();
+  } catch (error) {
+    return error;
+  }
+  return new Error("the assertion passed");
+};
+
 const throwing = (token: string) => () => {
   throw new Error(`cannot read ${token}`);
 };
@@ -115,7 +126,7 @@ const row = (
   extra: string,
   name: string,
   thrown: (secret: string) => unknown,
-  expected: Pick<Leak, "reporter" | "outcome">,
+  expected: Pick<Leak, "reporter">,
 ): Leak => {
   const core = `canary-${slug}-4e8b`;
   const secret = `${core}${extra}`;
@@ -136,21 +147,21 @@ export const leaks: ReadonlyArray<Leak> = [
       const cause = Cause.die(new Error(`Unexpected contact: ${secret}`));
       return new Error(Cause.pretty(cause), { cause });
     },
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "pretty",
     "",
     "a Cause whose defect only Cause.pretty prints",
     (secret) => new Error("refused", { cause: Cause.die(new Spoken(secret)) }),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "barecause",
     "",
     "a Cause thrown bare whose defect only Cause.pretty prints",
     (secret) => Cause.die(new Spoken(secret)),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "deepcause",
@@ -160,7 +171,7 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("outer", {
         cause: new Error("middle", { cause: Cause.die(new Spoken(secret)) }),
       }),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "quoted",
@@ -170,35 +181,35 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("refused", {
         cause: Cause.die(new Error(`Unexpected contact: ${secret}`)),
       }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "getter",
     "",
     "an own getter",
     (secret) => new Error("refused", { cause: new OwnGetter(secret) }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "detail",
     "",
     "a prototype getter",
     (secret) => new Error("refused", { cause: new Detailed(secret) }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "name",
     "",
     "an error whose prototype reads its name from a getter",
     (secret) => errorReading("name", secret),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "protocause",
     "",
     "an error whose prototype reads its cause from a getter",
     (secret) => errorReading("cause", secret),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "tojson",
@@ -206,7 +217,7 @@ export const leaks: ReadonlyArray<Leak> = [
     "a toJSON",
     (secret) =>
       new Error("refused", { cause: { toJSON: () => ({ detail: secret }) } }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "errorjson",
@@ -216,70 +227,70 @@ export const leaks: ReadonlyArray<Leak> = [
       Object.assign(new Error("refused"), {
         toJSON: () => ({ detail: secret }),
       }),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "tostring",
     "",
     "a toString, thrown bare",
     (secret) => new Spoken(secret),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "primitive",
     "",
     "a Symbol.toPrimitive, thrown bare",
     (secret) => new Primitive(secret),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "newline",
     "\nline",
     "a secret holding a newline",
     (secret) => new Error("refused", { cause: new Holder(secret) }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "message",
     "\nline",
     "a secret holding a newline in a message",
     (secret) => new Error(`refused ${secret}`),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "backslash",
     "\\path",
     "a secret holding a backslash",
     (secret) => new Error("refused", { cause: new Holder(secret) }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "doublequoted",
     "'`\u0001",
     "a secret the inspector quotes with double quotes",
     (secret) => new Error("refused", { cause: new Holder(secret) }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "backticked",
     `'"\u0001`,
     "a secret the inspector quotes with backticks",
     (secret) => new Error("refused", { cause: new Holder(secret) }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "json",
     '"\n',
     "a secret inside JSON in a message",
     (secret) => new Error(Json.stringify({ token: secret })),
-    { reporter: true, outcome: "marker" },
+    { reporter: true },
   ),
   row(
     "multiline",
     `\n${pipe("x", Str.repeat(120))}`,
     "a long multi-line secret",
     (secret) => new Error("refused", { cause: new Holder(secret) }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "array",
@@ -289,7 +300,7 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("refused", {
         cause: new Bag([...Arr.replicate("plain", 150), secret]),
       }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "string",
@@ -299,14 +310,14 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("refused", {
         cause: new Holder(`${pipe("x", Str.repeat(10_001))}${secret}`),
       }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "weakmap",
     "",
     "a WeakMap entry",
     (secret) => new Error("refused", { cause: new WeakMap([[{}, secret]]) }),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "deepweakmap",
@@ -316,28 +327,28 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("refused", {
         cause: nested(10, new WeakMap([[{}, secret]])),
       }),
-    { reporter: false, outcome: "marker" },
+    { reporter: false },
   ),
   row(
     "hidden",
     "",
     "a non-enumerable symbol field",
     (secret) => new Error("refused", { cause: new Hidden(secret) }),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "buffer",
     "",
     "a Buffer as the cause",
     (secret) => new Error("refused", { cause: Buffer.from(secret) }),
-    { reporter: false, outcome: "marker" },
+    { reporter: false },
   ),
   row(
     "barebuffer",
     "",
     "a Buffer thrown bare",
     (secret) => Buffer.from(secret),
-    { reporter: false, outcome: "marker" },
+    { reporter: false },
   ),
   row(
     "bytes",
@@ -347,14 +358,14 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("refused", {
         cause: new Uint8Array(new TextEncoder().encode(secret)),
       }),
-    { reporter: false, outcome: "marker" },
+    { reporter: false },
   ),
   row(
     "barebytes",
     "",
     "a Uint8Array thrown bare",
     (secret) => new Uint8Array(new TextEncoder().encode(secret)),
-    { reporter: false, outcome: "marker" },
+    { reporter: false },
   ),
   row(
     "unsigned",
@@ -364,7 +375,7 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("refused", {
         cause: new Uint8Array(new TextEncoder().encode(secret)),
       }),
-    { reporter: false, outcome: "marker" },
+    { reporter: false },
   ),
   row(
     "signed",
@@ -374,7 +385,7 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("refused", {
         cause: new Int8Array(new TextEncoder().encode(secret).buffer),
       }),
-    { reporter: false, outcome: "marker" },
+    { reporter: false },
   ),
   row(
     "dataview",
@@ -384,28 +395,28 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("refused", {
         cause: new DataView(new TextEncoder().encode(secret).buffer),
       }),
-    { reporter: false, outcome: "marker" },
+    { reporter: false },
   ),
   row(
     "key",
     "",
     "a secret key",
     (secret) => new Error("refused", { cause: { [secret]: 1 } }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "symbolkey",
     "",
     "a symbol key's description",
     (secret) => new Error("refused", { cause: { [Symbol(secret)]: 1 } }),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "symbol",
     "",
     "a symbol value's description",
     (secret) => new Error("refused", { cause: { token: Symbol(secret) } }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "function",
@@ -417,7 +428,7 @@ export const leaks: ReadonlyArray<Leak> = [
           value: secret,
         }),
       }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "proxy",
@@ -438,7 +449,7 @@ export const leaks: ReadonlyArray<Leak> = [
           },
         ),
       }),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "throwingobject",
@@ -451,7 +462,7 @@ export const leaks: ReadonlyArray<Leak> = [
           enumerable: true,
         }),
       }),
-    { reporter: true, outcome: "marker" },
+    { reporter: true },
   ),
   row(
     "throwingerror",
@@ -462,7 +473,7 @@ export const leaks: ReadonlyArray<Leak> = [
         get: throwing(secret),
         enumerable: true,
       }),
-    { reporter: false, outcome: "marker" },
+    { reporter: false },
   ),
   row(
     "throwingarray",
@@ -475,7 +486,7 @@ export const leaks: ReadonlyArray<Leak> = [
           enumerable: true,
         }),
       }),
-    { reporter: true, outcome: "marker" },
+    { reporter: true },
   ),
   row(
     "inspector",
@@ -485,7 +496,7 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("refused", {
         cause: { [Util.inspect.custom]: () => `inspected ${secret}` },
       }),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "domexception",
@@ -493,28 +504,28 @@ export const leaks: ReadonlyArray<Leak> = [
     "a DOMException",
     (secret) =>
       new Error("refused", { cause: new DOMException(`refused ${secret}`) }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "aggregate",
     "",
     "an AggregateError member",
     (secret) => new AggregateError([new Holder(secret)], "many refused"),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "map",
     "",
     "a Map",
     (secret) => new Error("refused", { cause: new Map([["token", secret]]) }),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "set",
     "",
     "a Set",
     (secret) => new Error("refused", { cause: new Set([secret]) }),
-    { reporter: false, outcome: "text" },
+    { reporter: false },
   ),
   row(
     "chain",
@@ -524,7 +535,7 @@ export const leaks: ReadonlyArray<Leak> = [
       new Error("outer", {
         cause: new Error("middle", { cause: new Holder(secret) }),
       }),
-    { reporter: true, outcome: "text" },
+    { reporter: true },
   ),
   row(
     "cycle",
@@ -535,7 +546,196 @@ export const leaks: ReadonlyArray<Leak> = [
       error.cause = error;
       return error;
     },
-    { reporter: false, outcome: "text" },
+    { reporter: false },
+  ),
+  row(
+    "notequalmap",
+    "",
+    "node:assert's notDeepStrictEqual on equal Maps, its message the test's own",
+    (secret) =>
+      caught(() =>
+        Assert.notDeepStrictEqual(
+          new Map([["token", secret]]),
+          new Map([["token", secret]]),
+          "the tokens match",
+        ),
+      ),
+    { reporter: false },
+  ),
+  row(
+    "notequalset",
+    "",
+    "node:assert's notDeepStrictEqual on equal Sets, its message the test's own",
+    (secret) =>
+      caught(() =>
+        Assert.notDeepStrictEqual(
+          new Set([secret]),
+          new Set([secret]),
+          "the tokens match",
+        ),
+      ),
+    { reporter: false },
+  ),
+  row(
+    "assertcause",
+    "",
+    "node:assert's error on Maps as the cause of another",
+    (secret) =>
+      new Error("the check failed", {
+        cause: caught(() =>
+          Assert.notDeepStrictEqual(
+            new Map([["token", secret]]),
+            new Map([["token", secret]]),
+            "the tokens match",
+          ),
+        ),
+      }),
+    { reporter: false },
+  ),
+  row(
+    "assertmap",
+    "",
+    "node:assert's deepStrictEqual on different Maps, its message the test's own",
+    (secret) =>
+      caught(() =>
+        Assert.deepStrictEqual(
+          new Map([["token", secret]]),
+          new Map([["token", "other"]]),
+          "the tokens differ",
+        ),
+      ),
+    { reporter: true },
+  ),
+  row(
+    "toequal",
+    "",
+    "vitest's toEqual on objects",
+    (secret) =>
+      caught(() => expect({ token: secret }).toEqual({ token: "other" })),
+    { reporter: true },
+  ),
+  row(
+    "tobe",
+    "",
+    "vitest's toBe on strings",
+    (secret) => caught(() => expect(secret).toBe("other")),
+    { reporter: true },
+  ),
+  row(
+    "showdiff",
+    "",
+    "an error that asks for a diff of Maps",
+    (secret) =>
+      Object.assign(new Error("the tokens differ"), {
+        showDiff: true,
+        actual: new Map([["token", secret]]),
+        expected: new Map(),
+      }),
+    { reporter: true },
+  ),
+  row(
+    "regexp",
+    "/path",
+    "a secret holding a slash inside a RegExp",
+    (secret) => new Error("refused", { cause: new RegExp(secret, "u") }),
+    { reporter: true },
+  ),
+  row(
+    "prettyformat",
+    '"\n',
+    "a secret holding a quote and a newline in a Map vitest diffs",
+    (secret) =>
+      caught(() =>
+        Assert.notDeepStrictEqual(
+          new Map([["token", secret]]),
+          new Map([["token", secret]]),
+          "the tokens match",
+        ),
+      ),
+    { reporter: false },
+  ),
+  row(
+    "control",
+    "\u0085",
+    "a secret holding a C1 control",
+    (secret) => new Error("refused", { cause: new Holder(secret) }),
+    { reporter: true },
+  ),
+  row(
+    "surrogate",
+    "\ud800",
+    "a secret holding a lone surrogate",
+    (secret) => new Error("refused", { cause: new Holder(secret) }),
+    { reporter: true },
+  ),
+  row(
+    "longbuffer",
+    "",
+    "a Buffer holding the secret past the inspector's first fifty bytes",
+    (secret) =>
+      new Error("refused", {
+        cause: Buffer.concat([Buffer.alloc(60), Buffer.from(secret)]),
+      }),
+    { reporter: false },
+  ),
+  row(
+    "deepmap",
+    "",
+    "node:assert's notDeepStrictEqual on equal Maps holding the secret past the depth limit",
+    (secret) => {
+      const held = new Map([["token", nested(9, secret)]]);
+      return caught(() =>
+        Assert.notDeepStrictEqual(held, held, "the tokens match"),
+      );
+    },
+    { reporter: false },
+  ),
+  row(
+    "weaksingle",
+    `'"\``,
+    "a WeakMap entry holding all three quotes",
+    (secret) => new Error("refused", { cause: new WeakMap([[{}, secret]]) }),
+    { reporter: false },
+  ),
+  row(
+    "weakdouble",
+    "'`\u0085",
+    "a WeakMap entry the inspector quotes with double quotes",
+    (secret) => new Error("refused", { cause: new WeakMap([[{}, secret]]) }),
+    { reporter: false },
+  ),
+  row(
+    "weakbacktick",
+    `'"\u0085`,
+    "a WeakMap entry the inspector quotes with backticks",
+    (secret) => new Error("refused", { cause: new WeakMap([[{}, secret]]) }),
+    { reporter: false },
+  ),
+  row(
+    "assertactual",
+    "",
+    "a node:assert error whose actual alone holds the secret in a Map",
+    (secret) =>
+      new Assert.AssertionError({
+        actual: new Map([["token", secret]]),
+        expected: new Map(),
+        operator: "deepEqual",
+        message: "the tokens differ",
+      }),
+    { reporter: false },
+  ),
+  row(
+    "assertexpected",
+    "",
+    "a node:assert error whose expected alone holds the secret in a Map",
+    (secret) =>
+      new Assert.AssertionError({
+        actual: new Map(),
+        expected: new Map([["token", secret]]),
+        operator: "deepEqual",
+        message: "the tokens differ",
+      }),
+    { reporter: false },
   ),
 ];
 

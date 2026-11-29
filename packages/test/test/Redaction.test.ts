@@ -6,6 +6,7 @@ import * as Util from "node:util";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { processError } from "@vitest/utils/error";
 import { serializeValue } from "@vitest/utils/serialize";
 import * as FunctionSpec from "@confect/core/FunctionSpec";
 import * as Table from "@confect/core/Table";
@@ -827,7 +828,7 @@ describe("redaction routes", () => {
   );
 
   it.effect(
-    "a failure whose cause is itself, or a two-error cycle, is replaced by a plain error that shows no secret, and the raw errors stay as they were",
+    "a failure whose cause is itself, or a two-error cycle, is replaced by the marker, and the raw errors stay as they were",
     () =>
       Effect.sync(() => {
         const secrets = new Redaction.Secrets();
@@ -838,8 +839,8 @@ describe("redaction routes", () => {
         self.cause = self;
         const reported = Redaction.failure(self, secrets) as typeof self;
         expect(Object.getPrototypeOf(reported)).toBe(Error.prototype);
-        expect(reported.message).toContain(`self ${Redaction.marker}`);
-        expect(reported.message).not.toContain(cycleCanary);
+        expect(reported.message).toBe(Redaction.marker);
+        expect(reported.stack).toBe(`Error: ${Redaction.marker}`);
         expect("cause" in reported).toBe(false);
         expect(self.message).toContain(cycleCanary);
         expect(self.cause).toBe(self);
@@ -851,8 +852,7 @@ describe("redaction routes", () => {
         outer.cause = inner;
         inner.cause = outer;
         const replaced = Redaction.failure(outer, secrets) as typeof outer;
-        expect(replaced.message).toContain(`inner ${Redaction.marker}`);
-        expect(replaced.message).not.toContain(cycleCanary);
+        expect(replaced.message).toBe(Redaction.marker);
         expect("cause" in replaced).toBe(false);
         expect(inner.message).toContain(cycleCanary);
         expect(outer.cause).toBe(inner);
@@ -990,26 +990,6 @@ describe("redaction routes", () => {
         expect(callResult).toMatchObject({ _id: id, text: "marked" });
       }),
   );
-
-  it.effect(
-    "a failure's replacement prints an array's own properties beside its entries",
-    () =>
-      Effect.sync(() => {
-        const secrets = new Redaction.Secrets();
-        secrets.keep(cycleCanary);
-        const details = Object.assign(["first", `second ${cycleCanary}`], {
-          code: "E42",
-          attempt: 3,
-        });
-        const error = Object.assign(new Error("failed"), { details });
-        const reported = Redaction.failure(error, secrets) as Error;
-        expect(reported.message).toContain(`'second ${Redaction.marker}'`);
-        expect(reported.message).toContain("code: 'E42'");
-        expect(reported.message).toContain("attempt: 3");
-        expect(reported.message).not.toContain(cycleCanary);
-        expect(details[1]).toContain(cycleCanary);
-      }),
-  );
 });
 
 // A cron job whose function throws its own secret argument.
@@ -1055,7 +1035,7 @@ describe("cron outcomes", () => {
         const [leaky] = t.crons();
         expect(leaky!.last).toEqual({
           kind: "failed",
-          error: expect.stringContaining(`failed with ${Redaction.marker}`),
+          error: Redaction.marker,
         });
         const cronsText = yield* Schema.encodeEffect(UnknownJson)(t.crons());
         expect(cronsText).not.toContain(cronCanary);
@@ -1402,7 +1382,6 @@ describe("redaction of a secret only an encoding holds", () => {
         expect(report(refused)).toContain(Redaction.marker);
         if (form === "a field decoded from a secret") {
           expect(exported).toContain("a plain label");
-          expect(report(refused)).toContain("a plain label");
         }
 
         const restored = formBackend(field);
@@ -1851,7 +1830,7 @@ const wireCases: ReadonlyArray<{
 
 describe("redaction through the wire node", () => {
   it.effect.each(wireCases)(
-    "$form reaches a snapshot and a failure report only as a marker, keeps its plain fields plain, and restores as before",
+    "$form reaches a snapshot and a failure report only as a marker, keeps its plain fields plain in the snapshot, and restores as before",
     ({ form, field, value, plain, secret }) =>
       Effect.gen(function* () {
         const canary = `canary-wire-${pipe(form, Str.replaceAll(" ", "-"))}`;
@@ -1867,10 +1846,7 @@ describe("redaction through the wire node", () => {
           expect(exported).not.toContain(text);
           expect(report(refused)).not.toContain(text);
         }
-        for (const text of plain) {
-          expect(exported).toContain(text);
-          expect(report(refused)).toContain(text);
-        }
+        for (const text of plain) expect(exported).toContain(text);
         const restored = formBackend(field);
         yield* call(() =>
           restored.restoreSnapshot(snapshot, { secrets: t.secrets() }),
@@ -2045,9 +2021,8 @@ describe("redaction through the wire node", () => {
         },
       });
       expect(secrets.searchable()).not.toContain("Error");
-      expect(Redaction.scrubText("Error: something failed", secrets)).toBe(
-        "Error: something failed",
-      );
+      const plain = new Error("Error: something failed");
+      expect(Redaction.failure(plain, secrets)).toBe(plain);
     },
   );
 
@@ -2139,6 +2114,7 @@ const everyPrinter = (thrown: unknown): string => {
       shown(() => Cause.pretty(Cause.die(thrown))),
       ...Arr.map(causes, (cause) => shown(() => Cause.pretty(cause))),
       shown(() => String(thrown)),
+      shown(() => Util.inspect(processError(thrown), { depth: Infinity })),
       shown(() => {
         const serialized: unknown = serializeValue(thrown);
         try {
@@ -2209,7 +2185,7 @@ const reported = (mode: "raw" | "scrubbed"): string => {
 
 describe("redaction of a failure", () => {
   it.effect(
-    "replaces the failure a Confect function's defect throws through the kernel by a plain error that shows no secret",
+    "replaces the failure a Confect function's defect throws through the kernel by the marker",
     () =>
       Effect.gen(function* () {
         const t = convexTest({
@@ -2239,15 +2215,13 @@ describe("redaction of a failure", () => {
           ),
         );
         expect(Object.getPrototypeOf(refused)).toBe(Error.prototype);
-        expect(everyPrinter(refused)).toContain(
-          "Unexpected contact: [redacted]",
-        );
+        expect((refused as Error).stack).toBe(`Error: ${Redaction.marker}`);
         expect(everyPrinter(refused)).not.toContain(causeMarker);
       }),
   );
 
   it.each(leaks)(
-    "replaces $name by a plain error carrying the $outcome, which no printer shows the secret in, and leaves the caller's failure as it was",
+    "replaces $name by the marker, which no printer shows the secret in, and leaves the caller's failure as it was",
     (leak) => {
       expect(leaksIn(everyPrinter(leak.thrown()), leak)).toBe(true);
       const thrown = leak.thrown();
@@ -2257,9 +2231,10 @@ describe("redaction of a failure", () => {
         scrubbed = Redaction.failure(thrown, keeping(leak.secret));
       }).not.toThrow();
       expect(leaksIn(everyPrinter(scrubbed), leak)).toBe(false);
-      expect(
-        (scrubbed as Error).message === Redaction.marker ? "marker" : "text",
-      ).toBe(leak.outcome);
+      expect((scrubbed as Error).message).toBe(Redaction.marker);
+      expect((scrubbed as Error).stack).toBe(
+        `${(scrubbed as Error).name}: ${Redaction.marker}`,
+      );
       expect(Object.getPrototypeOf(scrubbed)).toBe(Error.prototype);
       expect(new Set(Reflect.ownKeys(scrubbed as Error))).toEqual(
         new Set(["message", "name", "stack"]),
@@ -2284,7 +2259,7 @@ describe("redaction of a failure", () => {
     }
   }, 60_000);
 
-  it("names the replacement after the failure and carries the inspector's text with the secret replaced", () => {
+  it("names the replacement after the failure, or Error when its name shows a secret", () => {
     class Refusal extends Schema.TaggedError<
       Refusal,
       { readonly brand: unique symbol }
@@ -2292,10 +2267,15 @@ describe("redaction of a failure", () => {
     const thrown = Refusal.make({ token: causeMarker });
     const scrubbed = Redaction.failure(thrown, keeping(causeMarker)) as Error;
     expect(scrubbed).not.toBeInstanceOf(Refusal);
-    expect(scrubbed.name).toBe(thrown.name);
-    expect(scrubbed.message).toBe(scrubbed.stack);
-    expect(scrubbed.message).toContain("token: '[redacted]'");
+    expect(scrubbed.name).toBe("Refusal");
+    expect(scrubbed.stack).toBe(`Refusal: ${Redaction.marker}`);
     expect("cause" in scrubbed).toBe(false);
+    const named = Object.assign(new Error("refused"), {
+      name: `Refusal ${causeMarker}`,
+    });
+    const renamed = Redaction.failure(named, keeping(causeMarker)) as Error;
+    expect(renamed.name).toBe("Error");
+    expect(renamed.stack).toBe(`Error: ${Redaction.marker}`);
   });
 
   it("returns a failure no printer shows a secret in as it was, though its text holds what a cut prints", () => {
@@ -2323,18 +2303,9 @@ describe("redaction of a failure", () => {
         keeping(causeMarker),
       ) as Error;
       expect(scrubbed.message).toBe(Redaction.marker);
-      expect(scrubbed.stack).toBe(Redaction.marker);
+      expect(scrubbed.stack).toBe(`Error: ${Redaction.marker}`);
     },
   );
-
-  it("replaces a failure by the marker when the inspector's escapes stack on a form of a secret", () => {
-    const secret = `${causeMarker}"\n`;
-    const scrubbed = Redaction.failure(
-      new Error(Json.stringify({ token: secret })),
-      keeping(secret),
-    ) as Error;
-    expect(scrubbed.message).toBe(Redaction.marker);
-  });
 
   it.each([
     ["thrown bare", () => Proxy.revocable({}, {})],
@@ -2361,11 +2332,81 @@ describe("redaction of a failure", () => {
     },
   );
 
-  it("scrubs a thrown string as text and keeps it a string", () => {
+  it("replaces a thrown string that shows a secret by the marker, and keeps a clean one", () => {
     expect(
       Redaction.failure(`refused ${causeMarker}`, keeping(causeMarker)),
-    ).toBe(`refused ${Redaction.marker}`);
+    ).toBe(Redaction.marker);
+    expect(Redaction.failure("refused plainly", keeping(causeMarker))).toBe(
+      "refused plainly",
+    );
+    const raw = `${causeMarker}"\n\u0085`;
+    expect(Redaction.failure(`refused ${raw}`, keeping(raw))).toBe(
+      Redaction.marker,
+    );
   });
+
+  it("keeps a failure clean but for a Buffer the inspector cuts as replaced, since it cannot see past the cut", () => {
+    const scrubbed = Redaction.failure(
+      new Error("refused", { cause: Buffer.alloc(51) }),
+      keeping(causeMarker),
+    ) as Error;
+    expect(scrubbed.message).toBe(Redaction.marker);
+    const short = new Error("refused", { cause: Buffer.alloc(50) });
+    expect(Redaction.failure(short, keeping(causeMarker))).toBe(short);
+  });
+
+  it.effect.each(
+    Arr.filter(leaks, (leak) =>
+      Arr.some(
+        [
+          "notequalmap",
+          "notequalset",
+          "assertcause",
+          "assertmap",
+          "toequal",
+          "tobe",
+          "showdiff",
+        ],
+        (slug) => leak.core === `canary-${slug}-4e8b`,
+      ),
+    ),
+  )("replaces $name thrown in a kernel run by the marker", (leak) =>
+    Effect.gen(function* () {
+      const t = convexTest({
+        schema: defineSchema({}),
+        modules: revealModules,
+        sources: inlineSources(revealModules),
+        runtime,
+        redaction: Redaction.policy({
+          functions: {
+            "": {
+              "reveal:contact": {
+                args: () =>
+                  Schema.Struct({
+                    token: Schema.RedactedFromValue(Schema.String),
+                  }),
+              },
+            },
+          },
+        }),
+      });
+      yield* failure(() =>
+        t.mutation(
+          makeFunctionReference<"mutation", { token: string }>(
+            "reveal:contact",
+          ),
+          { token: leak.secret },
+        ),
+      );
+      const refused = yield* failure(() =>
+        t.run(() => {
+          throw leak.thrown();
+        }),
+      );
+      expect((refused as Error).message).toBe(Redaction.marker);
+      expect(leaksIn(everyPrinter(refused), leak)).toBe(false);
+    }),
+  );
 
   it.each([
     [

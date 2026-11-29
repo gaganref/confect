@@ -650,7 +650,7 @@ describe("TestBackend.layer's redaction", () => {
         );
         assertIs(exit, Exit.isFailure);
         const report = Cause.pretty(exit.cause);
-        expect(report).toContain("the stored token is [redacted]");
+        expect(report).toContain("Error: [redacted]");
         expect(report).not.toContain(canary);
       }).pipe((body) => within(vaulted.layer({ config }), body)),
   );
@@ -1327,7 +1327,7 @@ describe("TestBackend.layer's open slots", () => {
         );
         assertIs(exit, Exit.isFailure);
         const report = Cause.pretty(exit.cause);
-        expect(report).toContain("the setting is [redacted]");
+        expect(report).toContain("Error: [redacted]");
         expect(report).not.toContain(secret);
       }).pipe((body) =>
         within(openSubject.layer({ config, ...supplied }), body),
@@ -1648,7 +1648,7 @@ describe("TestBackend.layer's secrets after a snapshot restore", () => {
         );
         assertIs(exit, Exit.isFailure);
         const report = Cause.pretty(exit.cause);
-        expect(report).toContain("the setting is [redacted]");
+        expect(report).toContain("Error: [redacted]");
         expect(report).not.toContain(secret);
       }).pipe(Effect.scoped),
   );
