@@ -20,7 +20,7 @@ export * as DeploymentAccess from "./DeploymentAccess.js";
 /**
  * @stability unstable
  */
-export * as Redaction from "./Redaction.js";
+export * as Redaction from "./internal/PublicRedaction.js";
 export {
   EnvironmentVariables,
   type EnvironmentVariablesProps,

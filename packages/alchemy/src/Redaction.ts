@@ -1,1 +1,1 @@
-export { Credentials, make, redact, redaction } from "./internal/Redaction.js";
+export * from "./internal/PublicRedaction.js";
