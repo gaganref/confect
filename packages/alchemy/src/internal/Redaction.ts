@@ -252,8 +252,9 @@ export const make = Effect.sync(() => {
 /**
  * `text` from index `from` on, with every credential in `credentials` masked. A
  * credential that starts before `from` and ends after it is masked whole, so
- * none of it shows. `from` is rounded down into the text, and NaN reads as 0. A
- * set that `make` did not build is asked to redact all of `text`.
+ * none of it shows. `from` is rounded down into the text, and NaN reads as 0.
+ * None when this module's `make` did not build the set, as for a wrapper or a
+ * set from another copy of the module, since its credentials cannot be found.
  *
  * @internal
  */
@@ -261,18 +262,16 @@ export const redactFrom = (
   credentials: Credentials["Service"],
   text: string,
   from: number,
-) => {
-  const known = held.get(credentials);
-  return known === undefined
-    ? credentials.redact(text)
-    : mask(
-        text,
-        Number.isNaN(from)
-          ? 0
-          : Num.clamp({ minimum: 0, maximum: text.length })(Math.floor(from)),
-        spans(text, [...known]),
-      );
-};
+) =>
+  Option.map(Option.fromUndefinedOr(held.get(credentials)), (known) =>
+    mask(
+      text,
+      Number.isNaN(from)
+        ? 0
+        : Num.clamp({ minimum: 0, maximum: text.length })(Math.floor(from)),
+      spans(text, [...known]),
+    ),
+  );
 
 /**
  * The set `Convex.providers` uses when the caller passes none.

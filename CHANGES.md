@@ -2229,6 +2229,13 @@ the last 8,192 characters with each one masked. A credential that starts before
 those characters and ends inside them is masked whole, so a multiline value the
 cut falls inside leaves no line visible. A stream past 1 MiB never shows its
 first 196,608 characters, where the rest of a credential the limit cut can sit.
+The runner finds the credentials only in a set that `make` from the same copy
+of the package made. It asks any other set, such as a wrapper that forwards to
+one, to redact the whole kept text, and shows the last 8,192 characters of the
+result when the stream is within 1 MiB. For a stream past 1 MiB it shows only
+`Omitted: the output passed the 1 MiB capture limit, and the credential set
+could not be checked against the cut.`, because the rest of a credential the
+limit cut could show.
 The runner reads the stream as UTF-8 and keeps a leading byte order mark, so a
 credential that starts with one still matches. Without
 `credentials` the providers build the same graph as before. Build one provider

@@ -3,6 +3,7 @@ import { redactFrom } from "../src/internal/Redaction";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Str from "effect/String";
 import { Buffer } from "node:buffer";
@@ -226,10 +227,24 @@ describe("Credentials", () => {
       Effect.gen(function* () {
         const credentials = yield* Redaction.make;
         yield* credentials.add(Redacted.make(secret));
-        expect(redactFrom(credentials, `got ${secret} back`, from)).toBe(
-          expected,
+        expect(redactFrom(credentials, `got ${secret} back`, from)).toEqual(
+          Option.some(expected),
         );
       }),
+  );
+
+  it.effect("finds nothing to show through a wrapper around a set", () =>
+    Effect.gen(function* () {
+      const set = yield* Redaction.make;
+      yield* set.add(Redacted.make(secret));
+      expect(
+        redactFrom(
+          Redaction.Credentials.of({ ...set }),
+          `got ${secret} back`,
+          6,
+        ),
+      ).toEqual(Option.none());
+    }),
   );
 
   it.effect("makes a new, empty set each time", () =>

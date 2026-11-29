@@ -6,6 +6,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
@@ -207,6 +208,11 @@ const capture = <E>(stream: Stream.Stream<Uint8Array, E>) =>
     }),
   );
 
+// What a failed command's error shows in place of a stream past the capture
+// limit when the credential set cannot be checked against the cut.
+const omitted =
+  "Omitted: the output passed the 1 MiB capture limit, and the credential set could not be checked against the cut.";
+
 // What a failed command's error shows of a stream it captured: the last
 // `shownSize` characters, redacted.
 const shown = (
@@ -226,12 +232,19 @@ const shown = (
     text.length - shownSize,
     overflowed ? Redaction.longestForm : 0,
   );
-  const redacted = Redaction.redactFrom(credentials, text, from);
   // A token a cut split may be part of an unrecognised key, so it is dropped
   // whole.
-  return from === 0 && redacted.length <= shownSize
-    ? redacted
-    : Str.replace(/^\S*/, "")(Str.slice(-shownSize)(redacted));
+  const tail = (redacted: string) =>
+    from === 0 && redacted.length <= shownSize
+      ? redacted
+      : Str.replace(/^\S*/, "")(Str.slice(-shownSize)(redacted));
+  // A set the runner cannot see into can only redact the whole text. Within the
+  // limit nothing was cut before that, but past it the rest of a cut credential
+  // would show.
+  return Option.match(Redaction.redactFrom(credentials, text, from), {
+    onSome: tail,
+    onNone: () => (overflowed ? omitted : tail(credentials.redact(text))),
+  });
 };
 
 /**
