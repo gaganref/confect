@@ -905,20 +905,21 @@ const make = Effect.fn("ConvexClient.make")(function* (options?: {
         Schema.Struct({ deployKey: Schema.String }),
       );
       const deployKey = Redacted.make(created.deployKey);
+      const reuses = reusesLogin(created.deployKey, Redacted.value(login));
       yield* credentials.add(deployKey).pipe(
         Effect.mapError((cause) =>
           ConvexApiError.make({
             cause,
             operation,
             status: response.status,
-            code: "InvalidResponse",
+            // A key that is the login is too long only because the login,
+            // which the set accepted, fills the limit with the key's
+            // `dev:<deployment>|` prefix added. Convex minted nothing.
+            code: reuses ? "InvalidConfiguration" : "InvalidResponse",
           }),
         ),
       );
-      return {
-        deployKey,
-        reusesLogin: reusesLogin(created.deployKey, Redacted.value(login)),
-      };
+      return { deployKey, reusesLogin: reuses };
     }),
     listDeployKeys: Effect.fn("ConvexClient.listDeployKeys")((name: string) =>
       management(

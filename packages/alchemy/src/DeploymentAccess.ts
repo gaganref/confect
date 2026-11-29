@@ -320,12 +320,14 @@ const grantService = Effect.gen(function* () {
     // The client adds the returned key to the run's redaction set and compares
     // it with the login before it returns, so neither value leaves it.
     const created = yield* client.createDeployKey(name, { name: keyName }).pipe(
-      // Convex returned a key the set refused as too long. Such a key reuses
-      // the login only when the login, which the set accepted, is within the
-      // key's `dev:<deployment>|` prefix of 64 KiB, so it is taken as minted
-      // and deleted, and a retry finds no leftover.
+      // Convex returned a key the set refused as too long and the client found
+      // it is not the login, which it fails as InvalidResponse, so the key is
+      // minted and deleted. When the delete fails, the next run's leftover
+      // check names it. A key that is the login fails as InvalidConfiguration
+      // and nothing is deleted, since a row under this name may be the grant.
       Effect.tapError((error) =>
         error._tag === "ConvexApiError" &&
+        error.code === "InvalidResponse" &&
         Schema.is(Redaction.CredentialTooLong)(error.cause)
           ? client.listDeployKeys(name).pipe(
               Effect.flatMap((keys) => removed(named(keys))),

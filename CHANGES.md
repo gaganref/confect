@@ -2220,10 +2220,15 @@ redacts the login the providers resolved. A set refuses a credential longer
 than 64 KiB in UTF-8, not counting a `Bearer ` or `Convex ` scheme, with
 `CredentialTooLong`, which carries only the size. The bound keeps every masked
 form at most 196,608 characters long. A key past it fails `runFunction` and
-each deployment request with `ConvexApiError` and code `InvalidRequest`, and a
-key `create_deploy_key` returns past it fails with `InvalidResponse`. The grant
-check then deletes the key listed under the name it asked for, so a retry finds
-no leftover key. A local admin key past it fails a push and a deployment request
+each deployment request with `ConvexApiError` and code `InvalidRequest`. A key
+`create_deploy_key` returns past it fails with `InvalidResponse` when it is not
+the management login, and the grant check then tries to delete the key listed
+under the name it asked for. That cleanup is best effort. When its listing or
+delete fails, the next grant check refuses with `LeftoverKeys`, naming the key,
+which the operator checks and deletes in the Convex dashboard before running
+again. A returned key that is the login fails with `InvalidConfiguration`, and
+nothing is deleted, because a key listed under that name may be the grant
+itself. A local admin key past it fails a push and a deployment request
 with `DeploymentAccessRefused` and reason `InvalidKey`. The
 runner keeps the last 1 MiB of each
 stream of a `prepare` or `convex deploy` and discards it when the command
