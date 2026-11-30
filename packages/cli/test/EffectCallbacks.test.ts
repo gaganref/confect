@@ -85,6 +85,7 @@ it("preserves actual workflow inputs and inferred result, error, and service typ
       | Effect.Error<typeof generateWithSnapshot>
       | CodegenError.RemoveBusyError
       | InvalidPackageJsonError
+      | InvalidWatchPath
       | PrepareCommandFailed
       | Schema.SchemaError
       | PlatformError,
@@ -106,6 +107,7 @@ it("preserves actual workflow inputs and inferred result, error, and service typ
       | ConfectDirectoryNotFoundError
       | ConvexDirectoryNotFoundError
       | InvalidConvexJsonError
+      | InvalidPackageJsonError
       | InvalidWatchPath
       | ProjectRootNotFoundError
       | Schema.SchemaError

@@ -1,8 +1,15 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { ProjectRoot } from "./ProjectRoot.js";
+import * as WatchFiles from "./WatchFiles.js";
+
+const watchConfig = Schema.Struct({
+  watch: Schema.Array(Schema.String),
+});
 
 const packageConfig = Schema.fromJsonString(
   Schema.Struct({ confect: Schema.optionalKey(Schema.Unknown) }),
@@ -42,5 +49,14 @@ export const read = Effect.gen(function* () {
       }),
     ),
   );
-  return confect;
+  let watch = Option.none<WatchFiles.Paths>();
+  if (Predicate.hasProperty(confect, "watch")) {
+    const config = yield* Schema.decodeUnknownEffect(watchConfig)(confect);
+    if (config.watch.length > 0) {
+      const root = yield* fs.realPath(cwd);
+      const paths = yield* WatchFiles.validate(root, config.watch);
+      watch = Option.some(paths);
+    }
+  }
+  return { confect, watch };
 });

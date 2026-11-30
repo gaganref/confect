@@ -232,9 +232,14 @@ export const make = Effect.gen(function* () {
       ),
       Effect.forkScoped,
     );
-    const waitFor = (text: string) =>
+    const waitFor = (text: string | RegExp) =>
       Queue.take(lines).pipe(
-        Effect.repeat({ while: (line) => !pipe(line, Str.includes(text)) }),
+        Effect.repeat({
+          while: (line) =>
+            !(typeof text === "string"
+              ? pipe(line, Str.includes(text))
+              : text.test(line)),
+        }),
         Effect.timeoutOption("15 seconds"),
         Effect.flatMap((result) =>
           Ref.get(output).pipe(

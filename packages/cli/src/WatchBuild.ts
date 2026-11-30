@@ -225,6 +225,19 @@ export const isFresh = (barrier: Barrier, completion: Completion): boolean =>
 /**
  * @internal
  */
+export const fingerprint = (
+  fs: FileSystem.FileSystem,
+  digest: Digest.Digest["Service"],
+  file: string,
+) =>
+  fs.readFile(file).pipe(
+    Effect.flatMap((contents) => digest.digest(Digest.sha256, contents)),
+    Effect.map(Hex.encode),
+  );
+
+/**
+ * @internal
+ */
 export const verifyInputs = Effect.fn("WatchBuild.verifyInputs")(function* (
   snapshot: Snapshot,
   fs: FileSystem.FileSystem,
@@ -233,10 +246,9 @@ export const verifyInputs = Effect.fn("WatchBuild.verifyInputs")(function* (
   const matches = yield* Effect.forEach(
     snapshot.fingerprints,
     ([file, expected]) =>
-      fs.readFile(file).pipe(
-        Effect.flatMap((contents) => digest.digest(Digest.sha256, contents)),
+      fingerprint(fs, digest, file).pipe(
         Effect.mapBoth({
-          onSuccess: (hash) => Hex.encode(hash) === expected,
+          onSuccess: (hash) => hash === expected,
           onFailure: (cause) => Failure.InputCaptureFailed({ file, cause }),
         }),
       ),

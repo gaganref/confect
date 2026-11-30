@@ -59,7 +59,9 @@ const timer = setInterval(() => {
           yield* watching.waitFor("read settings: first");
           yield* project.write(input, 'export const name = "second";');
           yield* project.write("settings-saved", "");
-          yield* watching.waitFor(success);
+          yield* watching.waitFor(
+            "Prepared output may be stale. Save an input to retry.",
+          );
           const files = yield* project.generatedFiles;
           expect(files[path.join("convex", "prepared.ts")]).toContain(
             "export const second",
@@ -123,6 +125,101 @@ const timer = setInterval(() => {
       { timeout: 30000 },
     );
 
+    it.effect.each([false, true])(
+      "rechecks a spec discovered during preparation (edit during retry: %s)",
+      (editDuringRetry) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { existsSync, readFileSync, writeFileSync } = require("node:fs");
+const source = "confect/discovered.spec.ts";
+const value = existsSync(source)
+  ? readFileSync(source, "utf8").match(/name: "(.*)"/)[1]
+  : "absent";
+writeFileSync("prepared-value.txt", value);
+console.log("read new spec: " + value);
+const timer = setInterval(() => {
+  if (!existsSync("release-" + value)) return;
+  clearInterval(timer);
+}, 10);`,
+          );
+          const writeGroup = (name: string) =>
+            project
+              .write(
+                "confect/discovered.spec.ts",
+                pipe(Project.spec, Str.replace('"list"', quote(name))),
+              )
+              .pipe(
+                Effect.andThen(
+                  project.write(
+                    "confect/discovered.impl.ts",
+                    pipe(
+                      Project.impl,
+                      Str.replace('"./notes.spec"', '"./discovered.spec"'),
+                      Str.replace('"list"', quote(name)),
+                    ),
+                  ),
+                ),
+              );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor("read new spec: absent");
+          yield* writeGroup("two");
+          if (editDuringRetry) {
+            // Force a retry on the previous head too, to exercise its second snapshot.
+            yield* project.write(
+              "confect/notes.spec.ts",
+              Project.spec + "// edited\n",
+            );
+          } else {
+            yield* project.write("release-two", "");
+          }
+          yield* project.write("release-absent", "");
+          if (editDuringRetry) {
+            yield* watching.waitFor("read new spec: two");
+            yield* writeGroup("three");
+            yield* project.write("release-two", "");
+          }
+          yield* watching.waitFor(
+            /Generated files are up-to-date|Prepared output may be stale/,
+          );
+          const value = yield* fs.readFileString(
+            path.join(project.root, "prepared-value.txt"),
+          );
+          expect(value).toBe("two");
+          const files = yield* project.generatedFiles;
+          const output = yield* Ref.get(watching.output);
+          if (editDuringRetry) {
+            expect(files[path.join("convex", "discovered.ts")]).toContain(
+              "export const three",
+            );
+            expect(
+              pipe(
+                output,
+                Str.trimEnd,
+                Str.endsWith(
+                  "Prepared output may be stale. Save an input to retry.",
+                ),
+              ),
+              output,
+            ).toBe(true);
+            expect(output).not.toContain(success);
+          } else {
+            expect(files[path.join("convex", "discovered.ts")]).toContain(
+              "export const two",
+            );
+            expect(output).toContain(success);
+          }
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
     it.effect(
       "settles when preparation rewrites identical bytes in a watched section input",
       () =>
@@ -182,12 +279,11 @@ if (!existsSync("stop-writing")) {
   appendFileSync("confect/notes.spec.ts", "// prepared\\n");
 }`,
           );
-          const watching = yield* project.start("dev", [
-            "--log-level",
-            "debug",
-          ]);
-          yield* watching.waitFor("The retry limit was reached");
+          const watching = yield* project.start("dev");
           yield* watching.waitFor(path.join("convex", "notes.ts"));
+          yield* watching.waitFor(
+            "Prepared output may be stale. Save an input to retry.",
+          );
           yield* Effect.sleep("1 second");
           const log = path.join(project.root, "prepare.log");
           const cappedRuns = yield* fs.readFileString(log);

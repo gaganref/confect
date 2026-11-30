@@ -5,6 +5,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type { PlatformError } from "effect/PlatformError";
 import * as Ref from "effect/Ref";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Restore the timestamp in the same synchronous turn as the fixture write.
+import { utimesSync, writeFileSync } from "node:fs";
 import { quote, stringify } from "@confect/cli/Json";
 import * as Project from "./Project";
 
@@ -44,7 +46,14 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             `const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const values = [${quote(input)}, ${quote(extra)}].map((file) => existsSync(file) ? readFileSync(file, "utf8") : "-");
 appendFileSync("prepare.log", values.join(",") + "\\n");
-writeFileSync("confect/notes.spec.ts", ${quote(Project.spec)});`,
+writeFileSync("confect/notes.spec.ts", ${quote(Project.spec)});
+if (values.join(",") === "-,also") {
+  console.log("read missing settings and extra file");
+  const timer = setInterval(() => {
+    if (!existsSync("release-prepare")) return;
+    clearInterval(timer);
+  }, 10);
+}`,
           );
 
           const directory = path.join(project.root, "inputs");
@@ -76,29 +85,153 @@ writeFileSync("confect/notes.spec.ts", ${quote(Project.spec)});`,
           yield* regenerate(project.write(input, "second"), "second,-");
           const recreated = yield* fs.exists(generated);
           expect(recreated).toBe(true);
-          yield* regenerate(
-            project
-              .write("replacement.txt", "second")
-              .pipe(
-                Effect.andThen(
-                  fs.rename(
-                    path.join(project.root, "replacement.txt"),
-                    path.join(project.root, input),
-                  ),
-                ),
-              ),
-            "second,-",
+          yield* project.write("replacement.txt", "second");
+          yield* fs.rename(
+            path.join(project.root, "replacement.txt"),
+            path.join(project.root, input),
           );
+          yield* Effect.sleep("500 millis");
+          const afterReplacement = yield* runs;
+          expect(afterReplacement).toBe(expected);
           yield* regenerate(fs.remove(directory, { recursive: true }), "-,-");
-          yield* regenerate(
-            fs
-              .makeDirectory(directory)
-              .pipe(
-                Effect.andThen(project.write(input, "third")),
-                Effect.andThen(project.write(extra, "also")),
-              ),
-            "third,also",
+          yield* project.write(extra, "also");
+          yield* watching.waitFor("read missing settings and extra file");
+          yield* fs.makeDirectory(directory);
+          yield* project.write(input, "third");
+          yield* project.write("release-prepare", "");
+          yield* watching.waitFor(success);
+          const afterNearbySaves = yield* runs;
+          expect(afterNearbySaves).toBe(expected + "-,also\nthird,also\n");
+          const current = yield* manifest;
+          expect(current).toBe(original);
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "settles at the preparation retry limit when watching convex/schema.ts",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          const codegen = yield* project.start("codegen");
+          const codegenExit = yield* codegen.handle.exitCode;
+          expect(codegenExit).toBe(0);
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"watch":["convex/schema.ts"],"prepare":"node prepare.cjs"}}',
           );
+          yield* project.write(
+            "prepare.cjs",
+            `const { appendFileSync } = require("node:fs");
+appendFileSync("prepare.log", "ran\\n");
+appendFileSync("confect/notes.spec.ts", "// prepared\\n");`,
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(
+            /Prepared output may be stale|The retry limit was reached/,
+          );
+          yield* Effect.sleep("1 second");
+          const runs = yield* fs.readFileString(
+            path.join(project.root, "prepare.log"),
+          );
+          expect(runs).toBe("ran\nran\n");
+          const output = yield* Ref.get(watching.output);
+          expect(output).not.toContain(success);
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "regenerates after an in-place edit that preserves size and timestamp",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"watch":["settings.txt"],"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { readFileSync, appendFileSync } = require("node:fs");
+appendFileSync("prepare.log", readFileSync("settings.txt", "utf8") + "\\n");`,
+          );
+          const file = path.join(project.root, "settings.txt");
+          const timestamp = 1_704_067_200;
+          yield* project.write("settings.txt", "first");
+          yield* fs.utimes(file, timestamp, timestamp);
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(success);
+          yield* Effect.sync(() => {
+            writeFileSync(file, "other");
+            utimesSync(file, timestamp, timestamp);
+          });
+          yield* watching.waitFor(success);
+          const runs = yield* fs.readFileString(
+            path.join(project.root, "prepare.log"),
+          );
+          expect(runs).toBe("first\nother\n");
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "settles when preparation rewrites its listed input with identical bytes",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"watch":["settings.txt"],"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write("settings.txt", "first");
+          yield* project.write(
+            "prepare.cjs",
+            `const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
+appendFileSync("prepare.log", "ran\\n");
+writeFileSync("settings.txt", readFileSync("settings.txt"));`,
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(
+            /Generated files are up-to-date|Prepared output may be stale|The retry limit was reached/,
+          );
+          yield* Effect.sleep("500 millis");
+          const runs = yield* fs.readFileString(
+            path.join(project.root, "prepare.log"),
+          );
+          expect(runs).toBe("ran\n");
+          const output = yield* Ref.get(watching.output);
+          expect(output).toContain(success);
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "rejects a missing path redirected outside the package during dev",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          const outside = yield* fs.makeTempDirectoryScoped();
+          const directory = path.join(project.root, "inputs");
+          yield* fs.makeDirectory(directory);
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"watch":["inputs/missing.txt"]}}',
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(success);
+          yield* fs.rename(directory, path.join(project.root, "old-inputs"));
+          yield* fs.symlink(outside, directory);
+          yield* watching.waitFor('confect.watch entry "inputs/missing.txt"');
+          const exit = yield* watching.handle.exitCode;
+          expect(exit).not.toBe(0);
         }).pipe(Effect.scoped),
       { timeout: 30000 },
     );
@@ -190,7 +323,7 @@ writeFileSync("confect/notes.spec.ts", ${quote(Project.spec)});`,
     );
 
     it.effect(
-      "ignores the application watch setting in component dev",
+      "reports the same invalid watch entry in app and component commands",
       () =>
         Effect.gen(function* () {
           const project = yield* Project.make;
@@ -201,13 +334,30 @@ writeFileSync("confect/notes.spec.ts", ${quote(Project.spec)});`,
           });
           yield* project.write(
             "package.json",
-            '{"name":"fixture","type":"module","confect":{"watch":["../outside.txt"]}}',
+            stringify({
+              name: "fixture",
+              type: "module",
+              confect: { watch: ["inputs\\file.txt"] },
+            }),
           );
-          const watching = yield* project.start("dev", [
-            "--component-dir",
-            "convex",
-          ]);
-          yield* watching.waitFor(success);
+          for (const command of ["dev", "codegen"] as const) {
+            for (const args of [[], ["--component-dir", "convex"]]) {
+              yield* Effect.scoped(
+                Effect.gen(function* () {
+                  const child = yield* project.start(command, args);
+                  yield* child.waitFor(
+                    /confect.watch entry|Generated files are up-to-date|confect\/_generated/,
+                  );
+                  const output = yield* Ref.get(child.output);
+                  expect(output).toContain(
+                    "file inside the package directory. Use forward slashes.",
+                  );
+                  const exit = yield* child.handle.exitCode;
+                  expect(exit).not.toBe(0);
+                }),
+              );
+            }
+          }
         }).pipe(Effect.scoped),
       { timeout: 30000 },
     );

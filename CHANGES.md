@@ -2803,21 +2803,21 @@ Changeset: `project-prepare-command.md`, for `@confect/cli`. Upstream: no propos
 
 ### Retry preparation after a watched input changes
 
-Dev compares its known source inputs before and after running `confect.prepare`.
-A change can mean the command read an older value, so dev reruns preparation
-once. It folds newly generated sources and identical rewrites into the same
-sync. If a watched input changes again, dev warns and generates from disk
-without reporting that the files are up to date. Changeset:
+Dev rediscovers watched source inputs after running `confect.prepare`.
+A source that appears, disappears, or changes bytes can mean the command
+read an older value, so dev reruns preparation once. If a watched input
+changes again, dev generates from disk and ends the pass with a stale-output
+warning. Changeset:
 `retry-dev-preparation.md`. Upstream: no proposal submitted.
 
 ### Watch extra files in dev
 
-List exact package-relative paths in `confect.watch` to run full dev
-generation when an extra file is edited, replaced, created, or removed.
-Preparation runs first if configured and retries if a listed file changes
-during the command. The watch list applies only to application dev and
-adds no source inputs to the manifest digest. Changeset:
-`dev-watch-paths.md`. Upstream: no proposal submitted.
+List exact package-relative file paths with forward slashes in `confect.watch`.
+Dev uses directory events and compares bytes and presence before scheduling full
+generation. During preparation it compares the same inputs for the bounded retry.
+Codegen and component dev validate the list and ignore it. The list adds no
+source inputs to the manifest digest. Changeset: `dev-watch-paths.md`.
+Upstream: no proposal submitted.
 
 ### Directory order
 

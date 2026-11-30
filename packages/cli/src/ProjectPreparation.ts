@@ -30,9 +30,9 @@ export class PrepareCommandFailed extends Schema.TaggedError<
  * @internal
  */
 export const readCommand = Effect.gen(function* () {
+  const { confect } = yield* ProjectConfig.read;
   if ((yield* ConvexDirectory.target).kind === "component")
     return Option.none();
-  const confect = yield* ProjectConfig.read;
   if (!Predicate.hasProperty(confect, "prepare")) return Option.none();
   const { prepare } = yield* Schema.decodeUnknownEffect(prepareConfig)(confect);
 

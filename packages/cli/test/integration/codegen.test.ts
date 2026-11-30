@@ -112,7 +112,7 @@ setInterval(() => {}, 1000);`,
             type: "module",
             confect: {
               prepare: 'node prepare.cjs "two words"',
-              watch: ["../outside.txt"],
+              watch: ["inputs/catalog.json"],
             },
           }),
         );

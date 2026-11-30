@@ -1,33 +1,27 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- FileSystem.watch stats renamed paths before emitting events. Use raw events so paths are checked first.
+import { watch, type FSWatcher } from "node:fs";
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Predicate from "effect/Predicate";
+import type { PlatformError } from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as String from "effect/String";
-import { ConvexDirectory } from "./ConvexDirectory.js";
+import type * as Digest from "effect/crypto/Digest";
 import { quote } from "./Json.js";
-import * as ProjectConfig from "./ProjectConfig.js";
-import { ProjectRoot } from "./ProjectRoot.js";
+import * as WatchBuild from "./WatchBuild.js";
 
-const watchConfig = Schema.Struct({
-  watch: Schema.Array(Schema.String),
-});
-
-/**
- * @internal
- */
 export class InvalidWatchPath extends Schema.TaggedError<
   InvalidWatchPath,
   { readonly brand: unique symbol }
 >()("InvalidWatchPath", { entry: Schema.String }) {
   override get message() {
-    return `confect.watch entry ${quote(this.entry)} must name an exact, package-relative file inside the package directory`;
+    return `confect.watch entry ${quote(this.entry)} must name an exact, package-relative file inside the package directory. Use forward slashes.`;
   }
 }
 
@@ -50,147 +44,236 @@ const isInside = (path: Path.Path, root: string, target: string): boolean => {
   );
 };
 
-const optionalRealPath = (fs: FileSystem.FileSystem, file: string) =>
-  fs.realPath(file).pipe(
+const ifPresent = <A, R>(effect: Effect.Effect<A, PlatformError, R>) =>
+  effect.pipe(
     Effect.asSome,
     Effect.catchIf(
-      (error) =>
-        error.reason._tag === "NotFound" || error.reason._tag === "BadResource",
+      (error) => error.reason._tag === "NotFound",
       () => Effect.succeedNone,
     ),
   );
 
-const validate = Effect.fnUntraced(function* (root: string, entry: string) {
+type ObserveChild = (
+  directory: string,
+  info: FileSystem.File.Info,
+  child: string,
+) => void;
+
+// Resolve from the package root outward. A full-path realpath could follow an
+// outside link before discovering that its final component is missing.
+const resolve = Effect.fn("WatchFiles.resolve")(function* (
+  root: string,
+  { entry, absolute }: WatchFile,
+  observeChild?: ObserveChild,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const absolute = path.resolve(root, entry);
   const invalid = InvalidWatchPath.make({ entry });
-  if (
-    !/\S/.test(entry) ||
-    /^(?:[a-z]:|[/\\])|[*?[\]{}\0]|[/\\]$/i.test(entry) ||
-    absolute === root ||
-    !isInside(path, root, absolute)
-  )
-    return yield* invalid;
-
-  // A new file can have missing parents. Check the first existing ancestor
-  // so a directory symlink cannot put the future file outside the package.
-  let candidate = absolute;
-  while (candidate !== root) {
-    const resolved = yield* optionalRealPath(fs, candidate).pipe(
+  const rootInfo = yield* fs.lstat(root).pipe(Effect.mapError(() => invalid));
+  if (rootInfo.type !== "Directory") return yield* invalid;
+  let directory = root;
+  let info = rootInfo;
+  let children: ReadonlyArray<string> = String.split(
+    path.relative(root, absolute),
+    path.sep,
+  );
+  let links = 0;
+  while (children.length > 0) {
+    const [child, ...rest] = children;
+    observeChild?.(directory, info, child);
+    const candidate = path.join(directory, child);
+    const found = yield* ifPresent(fs.lstat(candidate)).pipe(
       Effect.mapError(() => invalid),
     );
-    if (Option.isSome(resolved)) {
-      if (!isInside(path, root, resolved.value)) return yield* invalid;
-      const info = yield* fs
-        .stat(resolved.value)
-        .pipe(Effect.mapError(() => invalid));
-      if (info.type !== (candidate === absolute ? "File" : "Directory"))
-        return yield* invalid;
-      break;
+    if (Option.isNone(found)) return Option.none<string>();
+    info = found.value;
+    if (info.type === "SymbolicLink") {
+      const link = yield* ifPresent(fs.readLink(candidate)).pipe(
+        Effect.mapError(() => invalid),
+      );
+      if (Option.isNone(link)) return Option.none<string>();
+      const target = path.resolve(directory, link.value);
+      if (!isInside(path, root, target) || ++links > 40) return yield* invalid;
+      children =
+        target === root
+          ? rest
+          : [...String.split(path.relative(root, target), path.sep), ...rest];
+      directory = root;
+      info = rootInfo;
+      continue;
     }
-    const danglingLink = yield* fs.readLink(candidate).pipe(Effect.option);
-    if (Option.isSome(danglingLink)) return yield* invalid;
-    candidate = path.dirname(candidate);
+    if (rest.length === 0) {
+      if (info.type !== "File") return yield* invalid;
+      return Option.some(candidate);
+    }
+    if (info.type !== "Directory") return yield* invalid;
+    directory = candidate;
+    children = rest;
   }
-  return { entry, absolute };
+  return yield* invalid;
 });
 
-/**
- * @internal
- */
-export const readPaths = Effect.gen(function* () {
-  if ((yield* ConvexDirectory.target).kind === "component")
-    return Option.none<Paths>();
-  // Let the existing preparation path report unreadable package metadata.
-  const metadata = yield* ProjectConfig.read.pipe(Effect.option);
-  if (
-    Option.isNone(metadata) ||
-    !Predicate.hasProperty(metadata.value, "watch")
-  )
-    return Option.none<Paths>();
-
-  const { watch } = yield* Schema.decodeUnknownEffect(watchConfig)(
-    metadata.value,
-  );
-  if (watch.length === 0) return Option.none<Paths>();
-  const fs = yield* FileSystem.FileSystem;
-  const projectRoot = yield* ProjectRoot.get;
-  const root = yield* fs.realPath(projectRoot);
-  const files = yield* Effect.forEach(Array.dedupe(watch), (entry) =>
-    validate(root, entry),
-  );
-  return Option.some({ root, files });
-});
-
-const readStamps = Effect.fnUntraced(function* ({ root, files }: Paths) {
-  const fs = yield* FileSystem.FileSystem;
+export const validate = Effect.fn("WatchFiles.validate")(function* (
+  root: string,
+  entries: ReadonlyArray<string>,
+) {
   const path = yield* Path.Path;
-  return yield* Effect.forEach(
-    files,
-    ({ entry, absolute }) =>
-      Effect.gen(function* () {
-        const real = yield* optionalRealPath(fs, absolute);
-        if (Option.isNone(real)) return Option.none();
-        if (!isInside(path, root, real.value))
-          return yield* InvalidWatchPath.make({ entry });
-        const info = yield* fs.stat(real.value).pipe(
-          Effect.asSome,
-          Effect.catchIf(
-            (error) => error.reason._tag === "NotFound",
-            () => Effect.succeedNone,
-          ),
-        );
-        return Option.filter(info, (stat) => stat.type === "File").pipe(
-          Option.map(({ dev, ino, mtime, size }) => ({
-            dev,
-            ino,
-            mtime,
-            size,
-          })),
-        );
-      }),
-    { concurrency: 8 },
+  const files = yield* Effect.forEach(entries, (entry) =>
+    Effect.gen(function* () {
+      const absolute = path.resolve(root, entry);
+      if (
+        !/\S/.test(entry) ||
+        /^(?:[a-z]:|\/)|[*?[\]{}\\\0]|\/$/i.test(entry) ||
+        absolute === root ||
+        !isInside(path, root, absolute)
+      )
+        return yield* InvalidWatchPath.make({ entry });
+      return { entry, absolute };
+    }),
   );
+  const unique = Array.dedupeWith(files, (a, b) => a.absolute === b.absolute);
+  yield* Effect.forEach(unique, (file) => resolve(root, file), {
+    discard: true,
+  });
+  return { root, files: unique };
 });
+
+interface DirectoryWatch {
+  readonly info: FileSystem.File.Info;
+  children: Set<string>;
+  handle: FSWatcher | undefined;
+}
 
 /**
  * @internal
  */
-export const make = Effect.fnUntraced(function* (
+export const make = Effect.fn("WatchFiles.make")(function* (
   paths: Option.Option<Paths>,
+  digest: Digest.Digest["Service"],
   onChange: Effect.Effect<unknown>,
 ) {
   if (Option.isNone(paths)) {
     return {
-      refresh: Effect.void,
+      refresh: Effect.succeed<Array<Option.Option<string>>>([]),
       run: Effect.void,
-      revision: Effect.succeed(0),
+      start: Effect.void,
     };
   }
-  const initial = Option.none<Effect.Success<ReturnType<typeof readStamps>>>();
-  const state = yield* Ref.make({ stamps: initial, revision: 0 });
+  const { root, files } = paths.value;
+  const signal = yield* Queue.sliding<void>(1);
+  const directories = new Map<string, DirectoryWatch>();
+  const previous = yield* Ref.make<
+    Option.Option<ReadonlyArray<Option.Option<string>>>
+  >(Option.none());
   const lock = yield* Semaphore.make(1);
-  const refresh = lock.withPermit(
-    Effect.gen(function* () {
-      const stamps = yield* readStamps(paths.value);
-      const previous = yield* Ref.get(state);
-      const changed =
-        Option.isSome(previous.stamps) &&
-        !Equal.equals(previous.stamps.value, stamps);
-      yield* Ref.set(state, {
-        stamps: Option.some(stamps),
-        revision: previous.revision + (changed ? 1 : 0),
-      });
-      if (changed) yield* onChange;
-    }),
-  );
 
-  // Poll exact paths so a replacement or a missing parent does not detach
-  // the watch. The same scan can account for writes before preparation ends.
+  const subscribe = (directory: string, subscription: DirectoryWatch) => {
+    try {
+      const handle = watch(directory, (_, name) => {
+        if (
+          name === null ||
+          subscription.children.has(String.toLowerCase(name))
+        )
+          Queue.offerUnsafe(signal, undefined);
+      });
+      subscription.handle = handle;
+      handle.on("error", () => {
+        subscription.handle = undefined;
+        handle.close();
+        Queue.offerUnsafe(signal, undefined);
+      });
+    } catch {
+      // Some filesystems do not support directory events.
+    }
+  };
+
+  const scan = (retryUnavailable: boolean) =>
+    lock.withPermit(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const visited = new Map<string, Set<string>>();
+        const observeChild: ObserveChild = (directory, info, child) => {
+          const name = String.toLowerCase(child);
+          const children = visited.get(directory) ?? new Set<string>();
+          visited.set(directory, children);
+          const firstVisit = children.size === 0;
+          children.add(name);
+
+          let subscription = directories.get(directory);
+          if (
+            subscription === undefined ||
+            subscription.info.dev !== info.dev ||
+            !Equal.equals(subscription.info.ino, info.ino)
+          ) {
+            subscription?.handle?.close();
+            subscription = { info, children: new Set(), handle: undefined };
+            directories.set(directory, subscription);
+            subscribe(directory, subscription);
+          } else if (
+            firstVisit &&
+            retryUnavailable &&
+            subscription.handle === undefined
+          ) {
+            subscribe(directory, subscription);
+          }
+          subscription.children.add(name);
+        };
+
+        const hashes = yield* Effect.forEach(
+          files,
+          (file) =>
+            Effect.gen(function* () {
+              const resolved = yield* resolve(root, file, observeChild);
+              if (Option.isNone(resolved)) return Option.none<string>();
+              return yield* ifPresent(
+                WatchBuild.fingerprint(fs, digest, resolved.value),
+              );
+            }),
+          { concurrency: 8 },
+        );
+
+        for (const [directory, subscription] of directories) {
+          const children = visited.get(directory);
+          if (children !== undefined) {
+            subscription.children = children;
+          } else {
+            subscription.handle?.close();
+            directories.delete(directory);
+          }
+        }
+
+        const prior = yield* Ref.getAndSet(previous, Option.some(hashes));
+        if (Option.isSome(prior) && !Equal.equals(prior.value, hashes))
+          yield* onChange;
+        return hashes;
+      }),
+    );
+
+  const refresh = scan(false);
   return {
     refresh,
-    run: refresh.pipe(Effect.repeat(Schedule.spaced("50 millis"))),
-    revision: Ref.get(state).pipe(Effect.map(({ revision }) => revision)),
+    start: Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        for (const { handle } of directories.values()) handle?.close();
+      }),
+    ).pipe(Effect.andThen(refresh)),
+    run: Effect.forever(
+      Effect.gen(function* () {
+        const unavailable = Array.some(
+          Array.fromIterable(directories.values()),
+          ({ handle }) => handle === undefined,
+        );
+        const changed = Queue.take(signal).pipe(Effect.as(false));
+        const retryUnavailable = yield* unavailable
+          ? changed.pipe(
+              Effect.timeoutOrElse({
+                duration: "2 seconds",
+                orElse: () => Effect.succeed(true),
+              }),
+            )
+          : changed;
+        yield* scan(retryUnavailable);
+      }),
+    ),
   };
 });

@@ -6,7 +6,6 @@ import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Digest from "effect/crypto/Digest";
-import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { pipe } from "effect/Function";
@@ -140,15 +139,13 @@ export const make = Effect.fnUntraced(function* (
   watchPaths: Option.Option<WatchFiles.Paths> = Option.none(),
 ) {
   const quiescence = yield* CoalesceQuiescence;
+  const cryptoContext = yield* Layer.build(NodeCrypto.layerDigest).pipe(
+    Effect.scoped,
+  );
+  const digest = Context.get(cryptoContext, Digest.Digest);
   const signal = yield* Queue.sliding<void>(1);
   const pendingRef = yield* Ref.make<Pending>(SyncState.empty);
   const restartQueue = yield* Queue.sliding<void>(1);
-  const watchFiles = yield* WatchFiles.make(
-    watchPaths,
-    Ref.update(pendingRef, SyncState.full).pipe(
-      Effect.andThen(Queue.offer(signal, undefined)),
-    ),
-  );
   const state: State = {
     lifecycle: yield* Ref.make<WatcherLifecycle>(
       WatcherLifecycle.Uninitialized(),
@@ -164,6 +161,7 @@ export const make = Effect.fnUntraced(function* (
       Effect.andThen(Queue.offer(signal, undefined)),
     );
   const restart = restartWith(state.topology.invalidate);
+  const watchFiles = yield* WatchFiles.make(watchPaths, digest, restart);
   const restartEntry = (entry: EntryPoint.Kind) =>
     restartWith(state.topology.invalidateEntry(entry));
   const duringRestoreRef = yield* Ref.make<
@@ -171,19 +169,37 @@ export const make = Effect.fnUntraced(function* (
   >(Effect.void);
   return {
     run: Effect.gen(function* () {
-      yield* watchFiles.refresh;
+      const path = yield* Path.Path;
+      const projectRoot = yield* ProjectRoot.get;
+      const listed = new Set(
+        Option.isSome(watchPaths)
+          ? Array.map(watchPaths.value.files, ({ absolute }) =>
+              path.resolve(
+                projectRoot,
+                path.relative(watchPaths.value.root, absolute),
+              ),
+            )
+          : [],
+      );
+      yield* watchFiles.start;
       const structure = yield* RestoreWatcher.make(
-        confectStructureWatcher(signal, pendingRef, restart, restartEntry),
+        confectStructureWatcher(
+          signal,
+          pendingRef,
+          restart,
+          restartEntry,
+          listed,
+        ),
       );
       yield* Ref.set(duringRestoreRef, structure.duringRestore);
       yield* Effect.all(
         [
           Effect.scoped(
-            entryPointsWatcher(signal, pendingRef, restartQueue, state),
+            entryPointsWatcher(signal, pendingRef, restartQueue, state, digest),
           ),
           structure.failure,
           watchFiles.run,
-          convexConfigStructureWatcher(restart, state.declared),
+          convexConfigStructureWatcher(restart, state.declared, listed),
         ],
         { concurrency: "unbounded" },
       );
@@ -196,14 +212,10 @@ export const make = Effect.fnUntraced(function* (
       Effect.andThen(Ref.set(pendingRef, SyncState.empty)),
     ),
     refresh: refresh(state),
-    preparationInputs: preparationInputs(state.observation).pipe(
-      Effect.map(({ snapshot }) => ({
-        snapshot: Effect.all({
-          sources: snapshot,
-          watchFiles: watchFiles.revision,
-        }),
-      })),
-    ),
+    preparationInputs: Effect.all({
+      sources: preparationInputs(state.observation, digest),
+      listed: watchFiles.refresh,
+    }),
     // Fold source changes observed after preparation into the full generation
     // about to read them. Reconcile the entry points before taking that work.
     collectPreparationChanges: watchFiles.refresh.pipe(
@@ -248,10 +260,9 @@ export const make = Effect.fnUntraced(function* (
 
 export type Watcher = Effect.Success<ReturnType<typeof make>>;
 
-// Preparation can create new sources that discovery should absorb on this
-// sync. Compare only paths already known before the command started.
 const preparationInputs = Effect.fnUntraced(function* (
   observation: State["observation"],
+  digest: Digest.Digest["Service"],
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -265,9 +276,26 @@ const preparationInputs = Effect.fnUntraced(function* (
   const sections = yield* SectionFiles.inputs.pipe(
     Effect.orElseSucceed(() => []),
   );
-  const files = new Set(
-    Array.map(sections, (file) => path.resolve(realConfectDirectory, file)),
+  const sectionPaths = yield* Effect.forEach(
+    sections,
+    (file) =>
+      fs.realPath(path.resolve(realConfectDirectory, file)).pipe(
+        Effect.option,
+        Effect.map(
+          Option.filter((resolved) => {
+            const relative = path.relative(realConfectDirectory, resolved);
+            return (
+              relative !== "" &&
+              relative !== ".." &&
+              !String.startsWith(`..${path.sep}`)(relative) &&
+              !path.isAbsolute(relative)
+            );
+          }),
+        ),
+      ),
+    { concurrency: 8 },
   );
+  const files = new Set(Array.getSomes(sectionPaths));
   for (const build of HashMap.values(states)) {
     for (const file of HashMap.keys(WatchBuild.fingerprints(build)))
       files.add(file);
@@ -280,27 +308,17 @@ const preparationInputs = Effect.fnUntraced(function* (
     [...files],
     (file) => !String.startsWith(generatedPrefix)(file),
   );
-  const snapshot = Effect.gen(function* () {
-    const cryptoContext = yield* Layer.build(NodeCrypto.layerDigest);
-    const digest = Context.get(cryptoContext, Digest.Digest);
-    return yield* Effect.forEach(
-      sources,
-      (file) => fingerprint(fs, digest, file).pipe(Effect.option),
-      { concurrency: 8 },
-    );
-  }).pipe(Effect.scoped);
-  return { snapshot };
-});
-
-const fingerprint = (
-  fs: FileSystem.FileSystem,
-  digest: Digest.Digest["Service"],
-  file: string,
-) =>
-  fs.readFile(file).pipe(
-    Effect.flatMap((contents) => digest.digest(Digest.sha256, contents)),
-    Effect.map(Hex.encode),
+  const captured = yield* Effect.forEach(
+    sources,
+    (file) =>
+      WatchBuild.fingerprint(fs, digest, file).pipe(
+        Effect.option,
+        Effect.map(Option.map((hash) => [file, hash] as const)),
+      ),
+    { concurrency: 8 },
   );
+  return HashMap.fromIterable(Array.getSomes(captured));
+});
 
 const drainUntilQuiescent = Effect.fnUntraced(function* (
   signal: Queue.Queue<void>,
@@ -389,9 +407,11 @@ const esbuildOptions = (
           build.onLoad({ filter: /.*/ }, (args) =>
             Effect.runPromise(
               Effect.gen(function* () {
-                const captured = yield* fingerprint(fs, digest, args.path).pipe(
-                  Effect.result,
-                );
+                const captured = yield* WatchBuild.fingerprint(
+                  fs,
+                  digest,
+                  args.path,
+                ).pipe(Effect.result);
                 yield* Ref.update(captureRef, (capture) =>
                   Result.isSuccess(captured)
                     ? {
@@ -480,6 +500,7 @@ const entryPointsWatcher = Effect.fnUntraced(function* (
   pendingRef: Ref.Ref<Pending>,
   restartQueue: Queue.Queue<void>,
   watcher: State,
+  digest: Digest.Digest["Service"],
 ) {
   const parentScope = yield* Effect.scope;
   const path = yield* Path.Path;
@@ -488,8 +509,6 @@ const entryPointsWatcher = Effect.fnUntraced(function* (
   const confectDirectory = yield* ConfectDirectory.get;
   const realConfectDirectory = yield* fs.realPath(confectDirectory);
   const generatedDirectory = path.join(realConfectDirectory, "_generated");
-  const cryptoContext = yield* Layer.build(NodeCrypto.layerDigest);
-  const digest = Context.get(cryptoContext, Digest.Digest);
   const completedInitial = Deferred.make<void>().pipe(
     Effect.tap((initial) => Deferred.succeed(initial, undefined)),
   );
@@ -822,6 +841,7 @@ const confectStructureWatcher = Effect.fnUntraced(function* (
   pendingRef: Ref.Ref<Pending>,
   restart: Effect.Effect<unknown>,
   restartEntry: (entry: EntryPoint.Kind) => Effect.Effect<unknown>,
+  listed: ReadonlySet<string>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -834,19 +854,18 @@ const confectStructureWatcher = Effect.fnUntraced(function* (
 
   yield* pipe(
     fs.watch(confectDirectory, { recursive: true }),
-    Stream.runForEach((event) =>
-      handleConfectChange({
-        relativePath: path.relative(
-          confectDirectory,
-          path.resolve(confectDirectory, event.path),
-        ),
+    Stream.runForEach((event) => {
+      const absolute = path.resolve(confectDirectory, event.path);
+      if (listed.has(absolute)) return Effect.void;
+      return handleConfectChange({
+        relativePath: path.relative(confectDirectory, absolute),
         eventTag: event._tag,
         signal,
         pendingRef,
         restart,
         restartEntry,
-      }),
-    ),
+      });
+    }),
     Effect.retry({
       schedule: Schedule.spaced("10 millis"),
       while: (error) =>
@@ -888,10 +907,12 @@ const confectStructureWatcher = Effect.fnUntraced(function* (
 const convexConfigStructureWatcher = Effect.fnUntraced(function* (
   restart: Effect.Effect<unknown>,
   declared: Ref.Ref<boolean>,
+  listed: ReadonlySet<string>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const convexDirectory = yield* ConvexDirectory.get;
+  if (listed.has(path.join(convexDirectory, CONVEX_CONFIG_FILENAME))) return;
 
   yield* pipe(
     fs.watch(convexDirectory),
