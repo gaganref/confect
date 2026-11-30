@@ -4,7 +4,11 @@ import { createConfig } from "../../tsdown.shared";
 export default defineConfig([
   createConfig({
     platform: "neutral",
-    entry: ["src/index.ts", "src/StreamPagination.ts"],
+    entry: [
+      "src/index.ts",
+      "src/OptimisticLocalStore.ts",
+      "src/StreamPagination.ts",
+    ],
     outDir: "dist",
   }),
 ]);
