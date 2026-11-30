@@ -374,7 +374,7 @@
     },
     {
       "files": [
-        "packages/react/test/StreamPagination.test.ts",
+        "packages/core/test/StreamPagination.test.ts",
         "packages/server/src/RegisteredFunction.ts"
       ],
       "rules": {

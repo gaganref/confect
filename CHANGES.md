@@ -1803,6 +1803,19 @@ recursive splits of the first page reported `LoadingMore` with no items.
 Changeset: `stream-pagination-page-swaps.md`.
 Upstream: deferred; no proposal for now. The maintainer decides when to send one.
 
+### Import stream pagination without React
+
+`StreamPagination` moved from `@confect/react` to `@confect/core`, and
+`PaginatedQueryItem` is now `Ref.PaginatedQueryItem` in core. The module
+imports only `effect` and a type from `convex/server`, but its only home peered
+`react`, so a client without React could not load it under strict peers.
+`@confect/react` re-exports both names as core's own, and its
+`StreamPagination` subpath stays. Core rather than `@confect/js` holds it
+because `@confect/react` already peers core, so React users install nothing new.
+
+Changeset: `core-stream-pagination.md`.
+Upstream: unrecorded.
+
 ## Component authoring and contracts
 
 ### Describe public functions

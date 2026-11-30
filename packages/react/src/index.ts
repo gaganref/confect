@@ -1,4 +1,5 @@
-import { Ref } from "@confect/core";
+import { Ref, StreamPagination } from "@confect/core";
+import type { PaginatedQueryItem } from "@confect/core/Ref";
 import { getFunctionReference } from "@confect/core/RefInternal";
 import { version as convexVersion } from "convex";
 import type { OptimisticUpdate as ConvexOptimisticUpdate } from "convex/browser";
@@ -28,7 +29,6 @@ import { useCallback, useMemo, useState } from "react";
 import * as OptimisticLocalStore from "./OptimisticLocalStore.js";
 import * as PaginatedQueryResult from "./PaginatedQueryResult.js";
 import * as QueryResult from "./QueryResult.js";
-import * as StreamPagination from "./StreamPagination.js";
 
 const encodeJson = Schema.Unknown.pipe(
   Schema.fromJsonString,
@@ -124,12 +124,7 @@ export type PaginatedQueryArgs<Query extends Ref.AnyPublicPaginatedQuery> =
       : Args_
     : never;
 
-/**
- * The item type for a paginated query: the element type of the `page` field of
- * the ref's returns.
- */
-export type PaginatedQueryItem<Query extends Ref.AnyPublicPaginatedQuery> =
-  Ref.Returns<Query>["page"][number];
+export type { PaginatedQueryItem };
 
 /**
  * The args parameter of {@link usePaginatedQuery}: the ref's args without

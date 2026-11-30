@@ -514,6 +514,19 @@ describe("FunctionReference", () => {
     >();
   });
 
+  test("PaginatedQueryItem is the element type of a paginated query's page", () => {
+    const listNotes = Ref.make(
+      "notes",
+      FunctionSpec.publicPaginatedQuery({
+        name: "list",
+        item: () => Schema.Struct({ text: Schema.String }),
+      }),
+    );
+    expectTypeOf<Ref.PaginatedQueryItem<typeof listNotes>>().toEqualTypeOf<{
+      readonly text: string;
+    }>();
+  });
+
   test("AnyConfect public refs", () => {
     expectTypeOf<Ref.AnyConfectPublicQuery>().not.toBeNever();
     expectTypeOf<Ref.AnyConfectPublicQuery>().toExtend<Ref.AnyConfect>();

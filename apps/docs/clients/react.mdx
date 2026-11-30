@@ -236,6 +236,8 @@ When the server fails a page with `paginationError: "InvalidCursor"`, the hook r
   It subscribes to one query per loaded page.
 </Note>
 
+The hook runs the experimental `StreamPagination` state machine, which `@confect/core` exports. A client without React can import it from there to pin, split, and swap pages itself, with `Ref.PaginatedQueryItem` as a paginated query's item type.
+
 ## `useMutation`
 
 Returns a function that encodes args using the spec's `args` schema, calls the Convex mutation, and decodes the result using the spec's `returns` schema. The returned promise's shape depends on whether the spec declares an `error` schema.
