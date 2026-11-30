@@ -1,7 +1,6 @@
 /**
  * EXPERIMENTAL—the pure state machine behind `@confect/react`'s
- * `useStreamPaginatedQuery` (see `notes/stream-based-querying.md` in the repo
- * root).
+ * `useStreamPaginatedQuery`.
  *
  * Reactive pagination without the query journal: every loaded page—including
  * the first—is pinned to a fixed index range by echoing its `continueCursor`
