@@ -300,6 +300,13 @@ const syncLoop = Effect.fnUntraced(function* (
       if (!firstSync) yield* logMessages;
 
       if (!SyncState.isDirty(taken)) return;
+      // The initial build may recover when codegen writes its missing imports.
+      if (
+        SyncState.Phase.$is("PreparationUnstable")(phase) &&
+        SyncState.Work.$is("Reconcile")(taken.work) &&
+        HashSet.isEmpty(taken.optional)
+      )
+        return;
 
       const dirty = {
         ...taken,
@@ -443,7 +450,7 @@ const syncLoop = Effect.fnUntraced(function* (
       yield* Ref.set(
         phaseRef,
         retryLimitReached
-          ? SyncState.Phase.NeedsFullSync()
+          ? SyncState.Phase.PreparationUnstable()
           : SyncState.transition(outcome),
       );
       if (!retryLimitReached && SyncState.shouldRetry(phase, outcome)) {

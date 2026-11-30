@@ -178,20 +178,23 @@ if (!existsSync("stop-writing")) {
   appendFileSync("confect/notes.spec.ts", "// prepared\\n");
 }`,
           );
-          const watching = yield* project.start("dev");
+          const watching = yield* project.start("dev", [
+            "--log-level",
+            "debug",
+          ]);
           yield* watching.waitFor("The retry limit was reached");
           yield* watching.waitFor(path.join("convex", "notes.ts"));
           yield* Effect.sleep("1 second");
           const log = path.join(project.root, "prepare.log");
           const cappedRuns = yield* fs.readFileString(log);
-          expect(cappedRuns).toBe("ran\nran\n");
           const output = yield* Ref.get(watching.output);
+          expect(cappedRuns, output).toBe("ran\nran\n");
           expect(output).not.toContain(success);
 
           yield* project.write("stop-writing", "");
           yield* project.write(
-            "confect/notes.spec.ts",
-            `${Project.spec}// saved after the retry limit\n`,
+            "confect/notes.impl.ts",
+            `${Project.impl}// saved after the retry limit\n`,
           );
           yield* watching.waitFor(success);
           const recoveredRuns = yield* fs.readFileString(log);
