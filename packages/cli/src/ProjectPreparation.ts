@@ -95,15 +95,15 @@ export const execute = Effect.fnUntraced(function* (command: string) {
 });
 
 /**
- * Run the app's preparation before generation. Returns whether it ran.
+ * Run the app's preparation before generation.
  *
  * @internal
  */
 export const run = readCommand.pipe(
   Effect.flatMap(
     Option.match({
-      onNone: () => Effect.succeed(false),
-      onSome: (command) => execute(command).pipe(Effect.as(true)),
+      onNone: () => Effect.void,
+      onSome: execute,
     }),
   ),
 );

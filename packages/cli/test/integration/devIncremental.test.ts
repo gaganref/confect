@@ -4,6 +4,8 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -309,14 +311,23 @@ const timer = setInterval(() => {
       "prepares once for a section input saved before the command",
       () =>
         Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
           const project = yield* preparationSectionProject();
           yield* project.write("release-absent", "");
-          yield* project.write("release-saved", "");
           const watching = yield* project.start("dev");
           yield* watching.waitFor(success);
 
-          yield* project.write(sectionInput, sectionValue("saved"));
+          yield* project.write("section-input.tmp", sectionValue("saved"));
+          const saved = path.join(project.root, "section-input.tmp");
+          // Force the old two-second mtime check to classify this pre-command save as recent.
+          const timestamp = DateTime.toDateUtc(
+            DateTime.makeUnsafe((yield* Clock.currentTimeMillis) + 60_000),
+          );
+          yield* fs.utimes(saved, timestamp, timestamp);
+          yield* fs.rename(saved, path.join(project.root, sectionInput));
           yield* watching.waitFor("read preparation input: saved");
+          yield* project.write("release-saved", "");
           yield* watching.waitFor(terminal);
 
           const runs = yield* project.runs;
@@ -429,7 +440,6 @@ if (!existsSync("stop-writing")) {
           yield* watching.waitFor(
             "Prepared output may be stale. Save an input to retry.",
           );
-          yield* Effect.sleep("1 second");
           const log = path.join(project.root, "prepare.log");
           const cappedRuns = yield* fs.readFileString(log);
           const output = yield* Ref.get(watching.output);
@@ -439,8 +449,9 @@ if (!existsSync("stop-writing")) {
           yield* project.write("stop-writing", "");
           yield* project.write(
             "confect/notes.impl.ts",
-            `${Project.impl}// saved after the retry limit\n`,
+            `${Project.impl}\nconsole.log("evaluated the edit after the retry limit");\n`,
           );
+          yield* watching.waitFor("evaluated the edit after the retry limit");
           yield* watching.waitFor(success);
           const recoveredRuns = yield* fs.readFileString(log);
           expect(recoveredRuns).toBe("ran\nran\nran\n");
@@ -485,6 +496,58 @@ appendFileSync("prepare.log", revision + "\\n");`,
             const runs = yield* fs.readFileString(log);
             expect(runs).toBe(expectedRuns);
           }
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "runs a preparation command added while dev is running",
+      () =>
+        Effect.gen(function* () {
+          const project = yield* Project.make;
+          yield* project.write(
+            "prepare.cjs",
+            'console.log("ran the new preparation command");',
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(success);
+
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "confect/notes.spec.ts",
+            `${Project.spec}// saved after configuring preparation\n`,
+          );
+          yield* watching.waitFor("ran the new preparation command");
+          yield* watching.waitFor(success);
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "reports a whitespace-only preparation command and recovers on the next edit",
+      () =>
+        Effect.gen(function* () {
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"   "}}',
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor('  at ["prepare"]');
+          const output = yield* Ref.get(watching.output);
+          expect(output).toContain(
+            '\nExpected a string matching the RegExp \\S\n  at ["prepare"]\n',
+          );
+
+          yield* project.write("package.json", '{"type":"module"}');
+          yield* project.write(
+            "confect/notes.spec.ts",
+            `${Project.spec}// saved after fixing preparation\n`,
+          );
+          yield* watching.waitFor(success);
         }).pipe(Effect.scoped),
       { timeout: 30000 },
     );
