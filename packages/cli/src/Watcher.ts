@@ -233,50 +233,16 @@ export const make = Effect.fnUntraced(function* () {
 
 export type Watcher = Effect.Success<ReturnType<typeof make>>;
 
-const resolveConfectDirectory = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const directory = yield* ConfectDirectory.get;
-  return yield* fs
-    .realPath(directory)
-    .pipe(Effect.orElseSucceed(() => directory));
-});
-
-const sectionInputPaths = Effect.fnUntraced(function* (directory: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const sections = yield* SectionFiles.inputs.pipe(
-    Effect.orElseSucceed(() => []),
-  );
-  const sectionPaths = yield* Effect.forEach(
-    sections,
-    (file) =>
-      fs.realPath(path.resolve(directory, file)).pipe(
-        Effect.option,
-        Effect.map(
-          Option.filter((resolved) => {
-            const relative = path.relative(directory, resolved);
-            return (
-              relative !== "" &&
-              relative !== ".." &&
-              !String.startsWith(`..${path.sep}`)(relative) &&
-              !String.startsWith(`_generated${path.sep}`)(relative) &&
-              !path.isAbsolute(relative)
-            );
-          }),
-        ),
-      ),
-    { concurrency: 8 },
-  );
-  return Array.getSomes(sectionPaths);
-});
-
 const preparationInputs = Effect.fnUntraced(function* (
   state: State,
   digest: Digest.Digest["Service"],
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const directory = yield* resolveConfectDirectory;
+  const confectDirectory = yield* ConfectDirectory.get;
+  const directory = yield* fs
+    .realPath(confectDirectory)
+    .pipe(Effect.orElseSucceed(() => confectDirectory));
   const generatedPrefix = path.join(directory, "_generated") + path.sep;
   const paths = yield* fs
     .readDirectory(directory, { recursive: true })
@@ -297,20 +263,24 @@ const preparationInputs = Effect.fnUntraced(function* (
     !declared &&
     (yield* fs.exists(configFile).pipe(Effect.orElseSucceed(() => false)));
   const states = yield* Ref.get(state.observation);
-  const sectionPaths = yield* sectionInputPaths(directory);
-  const files = new Set(sectionPaths);
+  const sections = yield* SectionFiles.inputs.pipe(
+    Effect.orElseSucceed(() => []),
+  );
+  const sources = new Set(
+    Array.map(sections, (file) => path.resolve(directory, file)),
+  );
+  const addBundledInput = (file: string) => {
+    if (!String.startsWith(generatedPrefix)(file)) sources.add(file);
+  };
   for (const build of HashMap.values(states)) {
     for (const file of HashMap.keys(WatchBuild.fingerprints(build)))
-      files.add(file);
+      addBundledInput(file);
     const last = WatchBuild.lastSuccessful(build);
     if (Option.isSome(last)) {
-      for (const file of HashMap.keys(last.value.fingerprints)) files.add(file);
+      for (const file of HashMap.keys(last.value.fingerprints))
+        addBundledInput(file);
     }
   }
-  const sources = Array.filter(
-    [...files],
-    (file) => !String.startsWith(generatedPrefix)(file),
-  );
   const captured = yield* Effect.forEach(
     sources,
     (file) =>
