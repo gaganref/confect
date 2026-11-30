@@ -6,7 +6,6 @@ import * as Path from "effect/Path";
 import { pipe } from "effect/Function";
 import * as Array from "effect/Array";
 import * as Console from "effect/Console";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Equal from "effect/Equal";
@@ -138,15 +137,15 @@ export const devHandler = Effect.gen(function* () {
   yield* logPending("Performing initial sync…");
   const previousFunctionPaths = yield* Evaluation.loadPreviousFunctionPaths;
 
-  const { watch } = yield* ProjectConfig.read;
+  const { confect, watch } = yield* ProjectConfig.read;
+  const command = yield* ProjectPreparation.readCommand(confect);
   const target = yield* ConvexDirectory.target;
-  const watcher = yield* Watcher.make(
-    target.kind === "app" ? watch : Option.none(),
-  );
+  const watcher = yield* Watcher.make(target.kind === "app" ? watch : []);
 
-  yield* Effect.all([watcher.run, syncLoop(previousFunctionPaths, watcher)], {
-    concurrency: "unbounded",
-  });
+  yield* Effect.all(
+    [watcher.run, syncLoop(previousFunctionPaths, watcher, command)],
+    { concurrency: "unbounded" },
+  );
   // oxlint-disable-next-line effecttsgo/strict-effect-provide -- `confect dev` is an entry point: its watch loop runs under the prewarmed evaluator for the whole session.
 }).pipe(Effect.provide(Evaluation.prewarmedLayer));
 
@@ -249,40 +248,22 @@ const prepareForSync = Effect.fnUntraced(function* <A, R>(
 ) {
   const prepare = Effect.gen(function* () {
     const before = yield* watcher.preparationInputs;
-    const startedAt = yield* Clock.currentTimeMillis;
     yield* ProjectPreparation.execute(command);
     const changes = yield* watcher.collectPreparationChanges;
     yield* Ref.update(optionalPending, HashSet.union(changes.optional));
-    const after = yield* watcher.preparationInputs;
-    const changed =
-      !Equal.equals(before.sources, after.sources) ||
-      !Equal.equals(before.listed.hashes, after.listed.hashes);
-    return { before, startedAt, changed };
+    return !Equal.equals(before, changes.inputs);
   });
 
-  const generate = Effect.fnUntraced(function* ({
-    before,
-    startedAt,
-    changed,
-  }: Effect.Success<typeof prepare>) {
-    const snapshot = yield* generation;
-    const stale =
-      changed || (yield* watcher.newSectionInputChanged(before, startedAt));
-    return { snapshot, stale };
-  });
-
-  const first = yield* prepare;
-  if (!first.changed) {
-    const result = yield* generate(first);
-    if (!result.stale) return result;
-  }
-  const retry = yield* prepare;
-  return yield* generate(retry);
+  const changed = yield* prepare;
+  const stale = changed && (yield* prepare);
+  const snapshot = yield* generation;
+  return { snapshot, stale };
 });
 
 const syncLoop = Effect.fnUntraced(function* (
   initialFunctionPaths: FunctionPaths.FunctionPaths,
   watcher: Watcher.Watcher,
+  prepareCommand: Option.Option<string>,
 ) {
   const functionPathsRef = yield* Ref.make(initialFunctionPaths);
   const lastLoggedErrorsRef = yield* Ref.make<string>("");
@@ -337,19 +318,8 @@ const syncLoop = Effect.fnUntraced(function* (
       const generates =
         !SyncState.Operation.$is("Validate")(initialOperation) ||
         !HashSet.isEmpty(planned.optional);
-      const command = yield* generates
-        ? ProjectPreparation.readCommand.pipe(
-            Effect.mapError((error) =>
-              Evaluation.EvaluationError.make({ diagnostic: error.message }),
-            ),
-            Evaluation.catchAndLog,
-          )
-        : Effect.succeedSome(Option.none<string>());
-      if (Option.isNone(command)) {
-        yield* Ref.set(phaseRef, SyncState.Phase.NeedsFullSync());
-        return;
-      }
-      const ran = Option.isSome(command.value);
+      const command = generates ? prepareCommand : Option.none();
+      const ran = Option.isSome(command);
       const operation = ran ? SyncState.Operation.Generate() : initialOperation;
       yield* Effect.logDebug("Planned development sync").pipe(
         Effect.annotateLogs({
@@ -434,9 +404,9 @@ const syncLoop = Effect.fnUntraced(function* (
         preserved,
         Evaluation.catchAndLog,
       );
-      const prepared = Option.isSome(command.value)
+      const prepared = Option.isSome(command)
         ? yield* prepareForSync(
-            command.value.value,
+            command.value,
             watcher,
             optionalPendingRef,
             generation,

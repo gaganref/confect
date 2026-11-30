@@ -2,4 +2,4 @@
 "@confect/cli": patch
 ---
 
-Fix stale generated files in `confect dev` by rerunning `confect.prepare` once if a watched input appears, disappears, or changes bytes during preparation. Dev reports that prepared output may be stale if an input changes again during the retry.
+Rerun `confect.prepare` once in dev when a known input changes bytes or presence or a file is added or removed in the watched paths during preparation. If dev sees another change during the retry, it warns that prepared output may be stale.

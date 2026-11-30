@@ -60,8 +60,7 @@ Set `confect.prepare` in the application's `package.json` to run a command that 
 ```json
 {
   "confect": {
-    "prepare": "node scripts/prepare-confect.mjs",
-    "watch": ["config/catalog.json"]
+    "prepare": "node scripts/prepare-confect.mjs"
   }
 }
 ```
@@ -74,13 +73,15 @@ The command runs before source discovery in `confect codegen` and before each re
 
 `confect dev` watches `confect/app.ts`, `env.ts`, `runtime.ts`, tables, specs, implementations, and the legacy `http.ts`, `crons.ts`, and `auth.ts` entry points under `confect/`. It also watches their bundled imports, hand-written `convex/convex.config.ts` and its bundled imports, and TypeScript files recorded as manifest section inputs. Adding or removing a `.ts` file under `confect/` outside `_generated/` can also trigger generation.
 
-Use `confect.watch` for files that should trigger regeneration, such as preparation inputs that your Confect source never imports. List exact file paths relative to the package directory and use forward slashes. You can list files before they exist. A listed file triggers regeneration when its bytes or presence change. Touching a file or replacing it with identical bytes leaves dev idle. Codegen and component dev validate the list and ignore it. A listed path by itself contributes no content to the manifest digest. Restart dev after changing the list.
+To watch other inputs, add a `confect.watch` array in `package.json`. Use package-relative file paths with forward slashes, such as `inputs/catalog.json`. Leave out parent (`..`) segments, globs, and folders. You can list files before they exist. Confect follows symlinks.
 
-Finish all source writes before the command exits. Confect waits for a quiet period of `--coalesce-ms` (50 ms by default) and picks up new source files in the current generation. If a watched source or a listed file appears, disappears, or changes bytes during preparation, Confect runs the command once more. This includes source files created by the command itself. Keep the output stable for the same inputs.
+During dev, Confect reads each listed file about twice a second and regenerates when its bytes change or the file appears or disappears. Keep the list short. One-shot codegen and component commands validate the list and ignore it. Restart dev after changing the list.
 
-For a manifest section input first discovered during generation, Confect uses its modification time to detect an edit during preparation. Confect misses such an edit only if the file's modification time still predates the command's start rounded down to a two-second boundary.
+Finish all source writes before the command exits. Confect waits for a quiet period of `--coalesce-ms` (50 ms by default) before it checks for changes. It runs the command once more if a known input, including a listed file, changed bytes or presence, or if a file was created or deleted in the watched paths above while the command ran. This includes the command's own writes, so a command that changes source runs twice for that edit.
 
-If an input changes again during the retry, Confect generates from the files on disk and reports that the prepared output may be stale. Save a watched input to run preparation again. If two saves restore the original bytes before the command finishes, Confect can miss the middle value even when the command read it.
+Confect cannot see an edit in place during the command to an existing file it has yet to discover as an input. It can also miss a save that is undone before it checks again, including a save undone just after the command exits.
+
+If Confect sees another change during the retry, it generates from the files on disk and reports that the prepared output may be stale. Save a watched input to run preparation again.
 
 Confect forwards both output streams. A failure stops the current generation. In dev, the watcher stays active for the next edit. On POSIX, cancellation sends `SIGTERM` and gives the command up to one second before escalating to `SIGKILL`. On Windows, cancellation forcefully ends the process tree immediately.
 

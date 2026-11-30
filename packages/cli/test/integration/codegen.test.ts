@@ -228,7 +228,7 @@ writeFileSync("confect/notes.spec.ts", ${quote(Project.spec)});`,
         const path = yield* Path.Path;
         yield* project.write(
           "package.json",
-          '{"name":"prepare-test","type":"module","confect":{"prepare":"node unexpected.cjs"}}',
+          '{"name":"prepare-test","type":"module","confect":{"prepare":"node unexpected.cjs","watch":["inputs/catalog.json"]}}',
         );
         yield* project.write(
           "unexpected.cjs",

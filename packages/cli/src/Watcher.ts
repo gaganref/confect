@@ -136,7 +136,7 @@ export const ReportedBuildFailure = Schema.Struct({
  * @internal
  */
 export const make = Effect.fnUntraced(function* (
-  watchPaths: Option.Option<WatchFiles.Paths> = Option.none(),
+  watchPaths: ReadonlyArray<string> = [],
 ) {
   const quiescence = yield* CoalesceQuiescence;
   const cryptoContext = yield* Layer.build(NodeCrypto.layerDigest).pipe(
@@ -161,39 +161,22 @@ export const make = Effect.fnUntraced(function* (
       Effect.andThen(Queue.offer(signal, undefined)),
     );
   const restart = restartWith(state.topology.invalidate);
-  const watchFiles = yield* WatchFiles.make(watchPaths, digest, restart);
+  const requestSync = Ref.update(pendingRef, SyncState.full).pipe(
+    Effect.andThen(Queue.offer(signal, undefined)),
+    Effect.asVoid,
+  );
+  const listed = yield* WatchFiles.make(watchPaths, digest, requestSync);
+  const sources = preparationInputs(state, digest);
   const restartEntry = (entry: EntryPoint.Kind) =>
     restartWith(state.topology.invalidateEntry(entry));
   const duringRestoreRef = yield* Ref.make<
     Effect.Effect<void, never, Scope.Scope>
   >(Effect.void);
-  const capturePreparationInputs = Effect.all({
-    sources: preparationInputs(state.observation, digest),
-    listed: watchFiles.refresh,
-  });
   return {
     run: Effect.gen(function* () {
-      const path = yield* Path.Path;
-      const projectRoot = yield* ProjectRoot.get;
-      const listed = new Set(
-        Option.isSome(watchPaths)
-          ? Array.map(watchPaths.value.files, ({ absolute }) =>
-              path.resolve(
-                projectRoot,
-                path.relative(watchPaths.value.root, absolute),
-              ),
-            )
-          : [],
-      );
-      yield* watchFiles.start;
+      yield* listed.snapshot;
       const structure = yield* RestoreWatcher.make(
-        confectStructureWatcher(
-          signal,
-          pendingRef,
-          restart,
-          restartEntry,
-          listed,
-        ),
+        confectStructureWatcher(signal, pendingRef, restart, restartEntry),
       );
       yield* Ref.set(duringRestoreRef, structure.duringRestore);
       yield* Effect.all(
@@ -202,8 +185,8 @@ export const make = Effect.fnUntraced(function* (
             entryPointsWatcher(signal, pendingRef, restartQueue, state, digest),
           ),
           structure.failure,
-          watchFiles.run,
-          convexConfigStructureWatcher(restart, state.declared, listed),
+          listed.run,
+          convexConfigStructureWatcher(restart, state.declared),
         ],
         { concurrency: "unbounded" },
       );
@@ -216,25 +199,17 @@ export const make = Effect.fnUntraced(function* (
       Effect.andThen(Ref.set(pendingRef, SyncState.empty)),
     ),
     refresh: refresh(state),
-    preparationInputs: capturePreparationInputs,
-    newSectionInputChanged: (
-      before: Effect.Success<typeof capturePreparationInputs>,
-      startedAt: number,
-    ) =>
-      newSectionInputChanged(
-        (file) =>
-          HashMap.has(before.sources, file) || before.listed.paths.has(file),
-        startedAt,
-      ),
+    preparationInputs: Effect.all({ sources, listed: listed.snapshot }),
     // Fold source changes observed after preparation into the full generation
     // about to read them. Reconcile the entry points before taking that work.
-    collectPreparationChanges: watchFiles.refresh.pipe(
-      Effect.andThen(restart),
-      Effect.andThen(
-        drainUntilQuiescent(signal, quiescence, COALESCE_MAX_WAIT),
-      ),
-      Effect.andThen(state.topology.takePending),
-    ),
+    collectPreparationChanges: Effect.gen(function* () {
+      yield* restart;
+      yield* drainUntilQuiescent(signal, quiescence, COALESCE_MAX_WAIT);
+      const hashes = yield* listed.snapshot;
+      const pending = yield* state.topology.takePending;
+      const inputs = { sources: yield* sources, listed: hashes };
+      return { optional: pending.optional, inputs };
+    }),
     next: Queue.take(signal).pipe(
       Effect.andThen(
         drainUntilQuiescent(signal, quiescence, COALESCE_MAX_WAIT),
@@ -243,10 +218,7 @@ export const make = Effect.fnUntraced(function* (
       Effect.onInterrupt(() => Queue.offer(signal, undefined)),
     ),
     pending: Ref.get(pendingRef),
-    requestRetry: Ref.update(pendingRef, SyncState.full).pipe(
-      Effect.andThen(Queue.offer(signal, undefined)),
-      Effect.asVoid,
-    ),
+    requestRetry: requestSync,
     diagnostics: Ref.get(state.observation).pipe(
       Effect.map((observations) =>
         Array.reduce(
@@ -307,37 +279,33 @@ const sectionInputPaths = Effect.fnUntraced(function* (directory: string) {
   return Array.getSomes(sectionPaths);
 });
 
-const newSectionInputChanged = Effect.fnUntraced(function* (
-  wasKnown: (file: string) => boolean,
-  startedAt: number,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const directory = yield* resolveConfectDirectory;
-  const sectionPaths = yield* sectionInputPaths(directory);
-  // FAT modification times have two-second resolution.
-  const earliest = Math.floor(startedAt / 2000) * 2000;
-  const changed = yield* Effect.findFirst(sectionPaths, (file) =>
-    wasKnown(file)
-      ? Effect.succeed(false)
-      : fs.stat(file).pipe(
-          Effect.map(({ mtime }) =>
-            Option.exists(mtime, (time) => time.getTime() >= earliest),
-          ),
-          Effect.orElseSucceed(() => false),
-        ),
-  );
-  return Option.isSome(changed);
-});
-
 const preparationInputs = Effect.fnUntraced(function* (
-  observation: State["observation"],
+  state: State,
   digest: Digest.Digest["Service"],
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* resolveConfectDirectory;
   const generatedPrefix = path.join(directory, "_generated") + path.sep;
-  const states = yield* Ref.get(observation);
+  const paths = yield* fs
+    .readDirectory(directory, { recursive: true })
+    .pipe(
+      Effect.orElseSucceed(Array.empty<string>),
+      Effect.map(
+        Array.filter(
+          (file) =>
+            String.endsWith(".ts")(file) &&
+            !String.split(/[/\\]/)(file).includes("_generated"),
+        ),
+      ),
+    );
+  const convexDirectory = yield* ConvexDirectory.get;
+  const declared = yield* Ref.get(state.declared);
+  const configFile = path.join(convexDirectory, CONVEX_CONFIG_FILENAME);
+  const configPresent =
+    !declared &&
+    (yield* fs.exists(configFile).pipe(Effect.orElseSucceed(() => false)));
+  const states = yield* Ref.get(state.observation);
   const sectionPaths = yield* sectionInputPaths(directory);
   const files = new Set(sectionPaths);
   for (const build of HashMap.values(states)) {
@@ -361,7 +329,11 @@ const preparationInputs = Effect.fnUntraced(function* (
       ),
     { concurrency: 8 },
   );
-  return HashMap.fromIterable(Array.getSomes(captured));
+  return {
+    paths: HashSet.fromIterable(paths),
+    configPresent,
+    hashes: HashMap.fromIterable(Array.getSomes(captured)),
+  };
 });
 
 const drainUntilQuiescent = Effect.fnUntraced(function* (
@@ -885,7 +857,6 @@ const confectStructureWatcher = Effect.fnUntraced(function* (
   pendingRef: Ref.Ref<Pending>,
   restart: Effect.Effect<unknown>,
   restartEntry: (entry: EntryPoint.Kind) => Effect.Effect<unknown>,
-  listed: ReadonlySet<string>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -898,18 +869,19 @@ const confectStructureWatcher = Effect.fnUntraced(function* (
 
   yield* pipe(
     fs.watch(confectDirectory, { recursive: true }),
-    Stream.runForEach((event) => {
-      const absolute = path.resolve(confectDirectory, event.path);
-      if (listed.has(absolute)) return Effect.void;
-      return handleConfectChange({
-        relativePath: path.relative(confectDirectory, absolute),
+    Stream.runForEach((event) =>
+      handleConfectChange({
+        relativePath: path.relative(
+          confectDirectory,
+          path.resolve(confectDirectory, event.path),
+        ),
         eventTag: event._tag,
         signal,
         pendingRef,
         restart,
         restartEntry,
-      });
-    }),
+      }),
+    ),
     Effect.retry({
       schedule: Schedule.spaced("10 millis"),
       while: (error) =>
@@ -951,12 +923,10 @@ const confectStructureWatcher = Effect.fnUntraced(function* (
 const convexConfigStructureWatcher = Effect.fnUntraced(function* (
   restart: Effect.Effect<unknown>,
   declared: Ref.Ref<boolean>,
-  listed: ReadonlySet<string>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const convexDirectory = yield* ConvexDirectory.get;
-  if (listed.has(path.join(convexDirectory, CONVEX_CONFIG_FILENAME))) return;
 
   yield* pipe(
     fs.watch(convexDirectory),

@@ -29,8 +29,7 @@ export class PrepareCommandFailed extends Schema.TaggedError<
  *
  * @internal
  */
-export const readCommand = Effect.gen(function* () {
-  const { confect } = yield* ProjectConfig.read;
+export const readCommand = Effect.fnUntraced(function* (confect: unknown) {
   if ((yield* ConvexDirectory.target).kind === "component")
     return Option.none();
   if (!Predicate.hasProperty(confect, "prepare")) return Option.none();
@@ -66,7 +65,8 @@ export const execute = Effect.fnUntraced(function* (command: string) {
  *
  * @internal
  */
-export const run = readCommand.pipe(
+export const run = ProjectConfig.read.pipe(
+  Effect.flatMap(({ confect }) => readCommand(confect)),
   Effect.flatMap(
     Option.match({
       onNone: () => Effect.succeed(false),
