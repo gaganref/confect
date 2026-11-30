@@ -38,6 +38,7 @@ import {
   logFunctionRemoved,
   logPending,
   logSuccess,
+  logWarn,
 } from "../log.js";
 import { ProjectRoot } from "../ProjectRoot.js";
 import * as ProjectPreparation from "../ProjectPreparation.js";
@@ -230,6 +231,28 @@ const logChangedWatcherMessages = Effect.fnUntraced(function* (
   yield* log(dedupeWatcherMessages(messages));
 });
 
+const logStalePreparation = logWarn(
+  "Prepared output may be stale. Save an input to retry.",
+);
+
+const prepareForSync = Effect.fnUntraced(function* (
+  command: string,
+  watcher: Watcher.Watcher,
+  optionalPending: Ref.Ref<HashSet.HashSet<OptionalFile>>,
+) {
+  const prepare = Effect.gen(function* () {
+    const before = yield* watcher.preparationInputs;
+    yield* ProjectPreparation.execute(command);
+    const changes = yield* watcher.collectPreparationChanges;
+    yield* Ref.update(optionalPending, HashSet.union(changes.optional));
+    const after = yield* watcher.preparationInputs;
+    return !Equal.equals(before, after);
+  });
+
+  const changed = yield* prepare;
+  return changed && (yield* prepare);
+});
+
 const syncLoop = Effect.fnUntraced(function* (
   initialFunctionPaths: FunctionPaths.FunctionPaths,
   watcher: Watcher.Watcher,
@@ -265,6 +288,13 @@ const syncLoop = Effect.fnUntraced(function* (
       if (!firstSync) yield* logMessages;
 
       if (!SyncState.isDirty(taken)) return;
+      // The initial build may recover when codegen writes its missing imports.
+      if (
+        SyncState.Phase.$is("PreparationUnstable")(phase) &&
+        SyncState.Work.$is("Reconcile")(taken.work) &&
+        HashSet.isEmpty(taken.optional)
+      )
+        return;
 
       const dirty = {
         ...taken,
@@ -281,39 +311,32 @@ const syncLoop = Effect.fnUntraced(function* (
         !SyncState.Operation.$is("Validate")(initialOperation) ||
         !HashSet.isEmpty(planned.optional);
       const prepared = yield* generates
-        ? ProjectPreparation.run.pipe(
+        ? ProjectPreparation.readCommand.pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.succeedNone,
+                onSome: (command) =>
+                  prepareForSync(command, watcher, optionalPendingRef).pipe(
+                    Effect.asSome,
+                  ),
+              }),
+            ),
             Effect.mapError((error) =>
               Evaluation.EvaluationError.make({ diagnostic: error.message }),
             ),
             Evaluation.catchAndLog,
           )
-        : Effect.succeedSome(false);
+        : Effect.succeedSome(Option.none<boolean>());
       if (Option.isNone(prepared)) {
         yield* Ref.set(phaseRef, SyncState.Phase.NeedsFullSync());
         return;
       }
-      let optional = planned.optional;
-      if (prepared.value) {
-        const changes = yield* watcher.collectPreparationChanges;
-        const changesWithOptional = {
-          ...changes,
-          optional: yield* Ref.updateAndGet(
-            optionalPendingRef,
-            HashSet.union(changes.optional),
-          ),
-        };
-        optional = SyncState.forBackend(changesWithOptional, {
-          declared: yield* isDeclared,
-          component,
-        }).optional;
-      }
-      const operation = prepared.value
-        ? SyncState.Operation.Generate()
-        : initialOperation;
+      const ran = Option.isSome(prepared.value);
+      const operation = ran ? SyncState.Operation.Generate() : initialOperation;
       yield* Effect.logDebug("Planned development sync").pipe(
         Effect.annotateLogs({
           phase: phase._tag,
-          work: prepared.value ? "Full" : planned.work._tag,
+          work: ran ? "Full" : planned.work._tag,
           operation: operation._tag,
         }),
       );
@@ -409,12 +432,30 @@ const syncLoop = Effect.fnUntraced(function* (
             regenerate,
           ),
       });
-      yield* Ref.set(phaseRef, SyncState.transition(outcome));
-      if (SyncState.shouldRetry(phase, outcome)) {
+      const retryLimitReached = Option.getOrElse(prepared.value, () => false);
+      yield* Ref.set(
+        phaseRef,
+        retryLimitReached
+          ? SyncState.Phase.PreparationUnstable()
+          : SyncState.transition(outcome),
+      );
+      if (!retryLimitReached && SyncState.shouldRetry(phase, outcome)) {
         yield* watcher.requestRetry;
       }
-      if (!SyncState.Outcome.$is("Succeeded")(outcome)) return;
+      if (!SyncState.Outcome.$is("Succeeded")(outcome)) {
+        if (retryLimitReached) yield* logStalePreparation;
+        return;
+      }
 
+      const optional = ran
+        ? SyncState.forBackend(
+            {
+              ...SyncState.empty,
+              optional: yield* Ref.get(optionalPendingRef),
+            },
+            { declared: yield* isDeclared, component },
+          ).optional
+        : planned.optional;
       const dirtyOptionalFiles = [
         ...(HashSet.has(optional, "Http")
           ? [syncOptionalFile(generateHttp, "http.ts")]
@@ -435,10 +476,13 @@ const syncLoop = Effect.fnUntraced(function* (
       if (SyncState.needsDeploymentNotification(phase))
         yield* touchConvexSchema;
 
-      const remaining = yield* watcher.pending;
-      if (!SyncState.isDirty(remaining)) {
-        yield* logSuccess("Generated files are up-to-date");
+      if (retryLimitReached) {
+        yield* logStalePreparation;
+        return;
       }
+      const remaining = yield* watcher.pending;
+      if (!SyncState.isDirty(remaining))
+        yield* logSuccess("Generated files are up-to-date");
     }),
   );
 });

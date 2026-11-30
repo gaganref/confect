@@ -137,6 +137,10 @@ export const ReportedBuildFailure = Schema.Struct({
  */
 export const make = Effect.fnUntraced(function* () {
   const quiescence = yield* CoalesceQuiescence;
+  const cryptoContext = yield* Layer.build(NodeCrypto.layerDigest).pipe(
+    Effect.scoped,
+  );
+  const digest = Context.get(cryptoContext, Digest.Digest);
   const signal = yield* Queue.sliding<void>(1);
   const pendingRef = yield* Ref.make<Pending>(SyncState.empty);
   const restartQueue = yield* Queue.sliding<void>(1);
@@ -169,7 +173,7 @@ export const make = Effect.fnUntraced(function* () {
       yield* Effect.all(
         [
           Effect.scoped(
-            entryPointsWatcher(signal, pendingRef, restartQueue, state),
+            entryPointsWatcher(signal, pendingRef, restartQueue, state, digest),
           ),
           structure.failure,
           convexConfigStructureWatcher(restart, state.declared),
@@ -185,6 +189,7 @@ export const make = Effect.fnUntraced(function* () {
       Effect.andThen(Ref.set(pendingRef, SyncState.empty)),
     ),
     refresh: refresh(state),
+    preparationInputs: preparationInputs(state, digest),
     // Fold source changes observed after preparation into the full generation
     // about to read them. Reconcile the entry points before taking that work.
     collectPreparationChanges: restart.pipe(
@@ -227,6 +232,80 @@ export const make = Effect.fnUntraced(function* () {
 });
 
 export type Watcher = Effect.Success<ReturnType<typeof make>>;
+
+const preparationInputs = Effect.fnUntraced(function* (
+  state: State,
+  digest: Digest.Digest["Service"],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const confectDirectory = yield* ConfectDirectory.get;
+  const directory = yield* fs
+    .realPath(confectDirectory)
+    .pipe(Effect.orElseSucceed(() => confectDirectory));
+  const generatedPrefix = path.join(directory, "_generated") + path.sep;
+  const paths = yield* fs
+    .readDirectory(directory, { recursive: true })
+    .pipe(
+      Effect.orElseSucceed(Array.empty<string>),
+      Effect.map(
+        Array.filter(
+          (file) =>
+            String.endsWith(".ts")(file) &&
+            !String.split(/[/\\]/)(file).includes("_generated"),
+        ),
+      ),
+    );
+  const convexDirectory = yield* ConvexDirectory.get;
+  const declared = yield* Ref.get(state.declared);
+  const configFile = path.join(convexDirectory, CONVEX_CONFIG_FILENAME);
+  const configPresent =
+    !declared &&
+    (yield* fs.exists(configFile).pipe(Effect.orElseSucceed(() => false)));
+  const states = yield* Ref.get(state.observation);
+  const sections = yield* SectionFiles.inputs.pipe(
+    Effect.orElseSucceed(() => []),
+  );
+  const sources = new Set(
+    Array.map(sections, (file) => path.resolve(directory, file)),
+  );
+  const addBundledInput = (file: string) => {
+    if (!String.startsWith(generatedPrefix)(file)) sources.add(file);
+  };
+  for (const build of HashMap.values(states)) {
+    for (const file of HashMap.keys(WatchBuild.fingerprints(build)))
+      addBundledInput(file);
+    const last = WatchBuild.lastSuccessful(build);
+    if (Option.isSome(last)) {
+      for (const file of HashMap.keys(last.value.fingerprints))
+        addBundledInput(file);
+    }
+  }
+  const captured = yield* Effect.forEach(
+    sources,
+    (file) =>
+      fingerprint(fs, digest, file).pipe(
+        Effect.option,
+        Effect.map(Option.map((hash) => [file, hash] as const)),
+      ),
+    { concurrency: 8 },
+  );
+  return {
+    paths: HashSet.fromIterable(paths),
+    configPresent,
+    hashes: HashMap.fromIterable(Array.getSomes(captured)),
+  };
+});
+
+const fingerprint = (
+  fs: FileSystem.FileSystem,
+  digest: Digest.Digest["Service"],
+  file: string,
+) =>
+  fs.readFile(file).pipe(
+    Effect.flatMap((contents) => digest.digest(Digest.sha256, contents)),
+    Effect.map(Hex.encode),
+  );
 
 const drainUntilQuiescent = Effect.fnUntraced(function* (
   signal: Queue.Queue<void>,
@@ -315,21 +394,17 @@ const esbuildOptions = (
           build.onLoad({ filter: /.*/ }, (args) =>
             Effect.runPromise(
               Effect.gen(function* () {
-                const fingerprint = yield* fs.readFile(args.path).pipe(
-                  Effect.flatMap((contents) =>
-                    digest.digest(Digest.sha256, contents),
-                  ),
-                  Effect.map(Hex.encode),
+                const captured = yield* fingerprint(fs, digest, args.path).pipe(
                   Effect.result,
                 );
                 yield* Ref.update(captureRef, (capture) =>
-                  Result.isSuccess(fingerprint)
+                  Result.isSuccess(captured)
                     ? {
                         ...capture,
                         fingerprints: HashMap.set(
                           capture.fingerprints,
                           args.path,
-                          fingerprint.success,
+                          captured.success,
                         ),
                       }
                     : {
@@ -339,7 +414,7 @@ const esbuildOptions = (
                           args.path,
                           WatchBuild.Failure.InputCaptureFailed({
                             file: args.path,
-                            cause: fingerprint.failure,
+                            cause: captured.failure,
                           }),
                         ),
                       },
@@ -410,6 +485,7 @@ const entryPointsWatcher = Effect.fnUntraced(function* (
   pendingRef: Ref.Ref<Pending>,
   restartQueue: Queue.Queue<void>,
   watcher: State,
+  digest: Digest.Digest["Service"],
 ) {
   const parentScope = yield* Effect.scope;
   const path = yield* Path.Path;
@@ -418,8 +494,6 @@ const entryPointsWatcher = Effect.fnUntraced(function* (
   const confectDirectory = yield* ConfectDirectory.get;
   const realConfectDirectory = yield* fs.realPath(confectDirectory);
   const generatedDirectory = path.join(realConfectDirectory, "_generated");
-  const cryptoContext = yield* Layer.build(NodeCrypto.layerDigest);
-  const digest = Context.get(cryptoContext, Digest.Digest);
   const completedInitial = Deferred.make<void>().pipe(
     Effect.tap((initial) => Deferred.succeed(initial, undefined)),
   );

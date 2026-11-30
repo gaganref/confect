@@ -144,6 +144,7 @@ export const forBackend = (pending: Pending, backend: Backend): Pending => {
 export type Phase = Data.TaggedEnum<{
   Bootstrapping: {};
   NeedsFullSync: {};
+  PreparationUnstable: {};
   Incremental: {
     readonly failedImpls: HashSet.HashSet<ImplModulePath>;
     readonly snapshot: GenerationSnapshot;
@@ -185,6 +186,7 @@ export const needsDeploymentNotification = (phase: Phase): boolean =>
   Phase.$match(phase, {
     Bootstrapping: () => true,
     NeedsFullSync: () => true,
+    PreparationUnstable: () => true,
     Incremental: ({ failedImpls }) => !HashSet.isEmpty(failedImpls),
   });
 
@@ -197,6 +199,7 @@ export const implsToValidate = (
       Phase.$match(phase, {
         Bootstrapping: () => HashSet.empty<ImplModulePath>(),
         NeedsFullSync: () => HashSet.empty<ImplModulePath>(),
+        PreparationUnstable: () => HashSet.empty<ImplModulePath>(),
         Incremental: ({ failedImpls }) => failedImpls,
       }),
       Work.$match(pending.work, {
@@ -227,6 +230,7 @@ export const plan = (phase: Phase, pending: Pending): Operation =>
   Phase.$match(phase, {
     Bootstrapping: () => Operation.Generate(),
     NeedsFullSync: () => Operation.Generate(),
+    PreparationUnstable: () => Operation.Generate(),
     Incremental: (ready) =>
       Match.value(pending.work).pipe(
         Match.tag("Full", () => Operation.Generate()),

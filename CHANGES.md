@@ -2793,18 +2793,21 @@ In dev, changes that trigger generation run full codegen. Confect watches
 entry points and their bundled imports, manifest section inputs under
 `confect/`, and TypeScript file additions and removals under `confect/`
 outside `_generated/`. An unwatched input's edits do not rerun the command.
-An event that would trigger generation queues an extra run if it arrives
-after Confect takes the pending changes for the current generation, even if
-the bytes match. A command that keeps rewriting a watched input, including
-one that writes different bytes every time, can loop if each run queues a late
-event. Write only when the content changes and keep output stable for the
-same inputs.
+Write only when the content changes and keep output stable for the same inputs.
 
 On POSIX, cancellation gives the command up to one second after `SIGTERM`
 before escalating to `SIGKILL`. On Windows, cancellation forcefully ends
 the process tree immediately. Component builds skip the application command.
 
 Changeset: `project-prepare-command.md`, for `@confect/cli`. Upstream: no proposal submitted.
+
+### Retry preparation after a watched input changes
+
+Dev reruns `confect.prepare` once if a known input changes bytes or presence
+or a file is added or removed in the watched paths during the command. The
+command's own writes count. If dev sees another change during the retry, it
+generates from disk and ends the pass with a stale-output warning.
+Changeset: `retry-dev-preparation.md`. Upstream: no proposal submitted.
 
 ### Directory order
 

@@ -4,6 +4,8 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -13,9 +15,125 @@ import * as Project from "./Project";
 
 const success = "Generated files are up-to-date";
 
+const stale = "Prepared output may be stale. Save an input to retry.";
+const terminal = /Generated files are up-to-date|Prepared output may be stale/;
+const sectionInput = "confect/section-input.ts";
+const sectionValue = (value: string) =>
+  `export const value = ${quote(value)};\n`;
+
+const sectionProject = Effect.fnUntraced(function* (
+  matchedFile = "section-input.ts",
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const project = yield* Project.make;
+  yield* project.write(
+    "confect/app.ts",
+    'import { App, Env } from "@confect/core";\nimport { section } from "./section";\nexport default App.make({ env: Env.make("host", {}), manifestSections: [{ key: "values", section }] });',
+  );
+  yield* project.write(
+    "confect/section.ts",
+    `export const section = {
+  owner: "test/values", format: 1, describe: () => null,
+  generate: {
+    file: "values.ts",
+    match: (path) => path === ${quote(matchedFile)},
+    render: ({ modules }) => ({
+      contents: "export default " + JSON.stringify(modules.map(({ exports }) => exports.value)) + ";\\n",
+      errors: [],
+    }),
+  },
+};`,
+  );
+  const configurePreparation = Effect.fnUntraced(function* (
+    input = sectionInput,
+  ) {
+    yield* project.write(
+      "package.json",
+      '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+    );
+    yield* project.write(
+      "prepare.cjs",
+      `const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+const source = ${quote(input)};
+const value = existsSync(source) ? readFileSync(source, "utf8").match(/"(.*)"/)[1] : "absent";
+appendFileSync("prepare.log", value + "\\n");
+console.log("read preparation input: " + value);
+const timer = setInterval(() => {
+  if (existsSync("release-" + value)) clearInterval(timer);
+}, 10);`,
+    );
+  });
+  return {
+    ...project,
+    configurePreparation,
+    recordedInputs: fs.readFileString(
+      path.join(project.root, "confect/_generated/sectionInputs.json"),
+    ),
+    runs: fs.readFileString(path.join(project.root, "prepare.log")),
+    values: fs.readFileString(
+      path.join(project.root, "confect/_generated/values.ts"),
+    ),
+  };
+});
+
 layer(NodeServices.layer, { excludeTestServices: true })(
   "built confect dev",
   (it) => {
+    it.effect(
+      "reruns preparation when a watched input changes after it was read",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "confect/settings.ts",
+            'export const name = "first";',
+          );
+          yield* project.write(
+            "confect/notes.spec.ts",
+            'import "./settings";\n' + Project.spec,
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const name = readFileSync("confect/settings.ts", "utf8").match(/"(.*)"/)[1];
+appendFileSync("prepare.log", name + "\\n");
+console.log("read settings: " + name);
+const timer = setInterval(() => {
+  if (!existsSync("settings-saved")) return;
+  clearInterval(timer);
+  writeFileSync("confect/prepared.spec.ts", ${quote(Project.spec)}.replace('"list"', '"' + name + '"'));
+  writeFileSync("confect/prepared.impl.ts", ${quote(pipe(Project.impl, Str.replace('"./notes.spec"', '"./prepared.spec"')))}.replace('"list"', '"' + name + '"'));
+}, 10);`,
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor("read settings: first");
+          yield* project.write(
+            "confect/settings.ts",
+            'export const name = "second";',
+          );
+          yield* project.write("settings-saved", "");
+          yield* watching.waitFor(
+            "Prepared output may be stale. Save an input to retry.",
+          );
+          const files = yield* project.generatedFiles;
+          expect(files[path.join("convex", "prepared.ts")]).toContain(
+            "export const second",
+          );
+          const runs = yield* fs.readFileString(
+            path.join(project.root, "prepare.log"),
+          );
+          expect(runs).toBe("first\nsecond\n");
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
     it.effect(
       "generates prepared source and a different spec saved during preparation in one sync",
       () =>
@@ -55,7 +173,7 @@ const timer = setInterval(() => {
           const runs = yield* fs.readFileString(
             path.join(project.root, "prepare.log"),
           );
-          expect(runs).toBe("ran\n");
+          expect(runs).toBe("ran\nran\n");
           const files = yield* project.generatedFiles;
           expect(files[path.join("convex", "prepared.ts")]).toContain(
             "export const list",
@@ -63,6 +181,263 @@ const timer = setInterval(() => {
           expect(files[path.join("convex", "notes.ts")]).toContain(
             "export const saved",
           );
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect.each([false, true])(
+      "rechecks a spec discovered during preparation (edit during retry: %s)",
+      (editDuringRetry) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { existsSync, readFileSync, writeFileSync } = require("node:fs");
+const source = "confect/discovered.spec.ts";
+const value = existsSync(source)
+  ? readFileSync(source, "utf8").match(/name: "(.*)"/)[1]
+  : "absent";
+writeFileSync("prepared-value.txt", value);
+console.log("read new spec: " + value);
+const timer = setInterval(() => {
+  if (!existsSync("release-" + value)) return;
+  clearInterval(timer);
+}, 10);`,
+          );
+          const writeGroup = (name: string) =>
+            project
+              .write(
+                "confect/discovered.spec.ts",
+                pipe(Project.spec, Str.replace('"list"', quote(name))),
+              )
+              .pipe(
+                Effect.andThen(
+                  project.write(
+                    "confect/discovered.impl.ts",
+                    pipe(
+                      Project.impl,
+                      Str.replace('"./notes.spec"', '"./discovered.spec"'),
+                      Str.replace('"list"', quote(name)),
+                    ),
+                  ),
+                ),
+              );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor("read new spec: absent");
+          yield* writeGroup("two");
+          if (editDuringRetry) {
+            // Force a retry on the previous head too, to exercise its second snapshot.
+            yield* project.write(
+              "confect/notes.spec.ts",
+              Project.spec + "// edited\n",
+            );
+          } else {
+            yield* project.write("release-two", "");
+          }
+          yield* project.write("release-absent", "");
+          if (editDuringRetry) {
+            yield* watching.waitFor("read new spec: two");
+            yield* writeGroup("three");
+            yield* project.write("release-two", "");
+          }
+          yield* watching.waitFor(
+            /Generated files are up-to-date|Prepared output may be stale/,
+          );
+          const value = yield* fs.readFileString(
+            path.join(project.root, "prepared-value.txt"),
+          );
+          expect(value).toBe("two");
+          const files = yield* project.generatedFiles;
+          const output = yield* Ref.get(watching.output);
+          if (editDuringRetry) {
+            expect(files[path.join("convex", "discovered.ts")]).toContain(
+              "export const three",
+            );
+            expect(
+              pipe(
+                output,
+                Str.trimEnd,
+                Str.endsWith(
+                  "Prepared output may be stale. Save an input to retry.",
+                ),
+              ),
+              output,
+            ).toBe(true);
+            expect(output).not.toContain(success);
+          } else {
+            expect(files[path.join("convex", "discovered.ts")]).toContain(
+              "export const two",
+            );
+            expect(output).toContain(success);
+          }
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect.each([
+      { input: sectionInput, before: "one", after: "absent" },
+      { input: "confect/helper.ts", before: "absent", after: "two" },
+    ])(
+      "retries after a presence change to $input before its discovery",
+      ({ input, before, after }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* sectionProject();
+          yield* project.configurePreparation(input);
+          if (before !== "absent") {
+            yield* project.write(input, sectionValue(before));
+          }
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(`read preparation input: ${before}`);
+          if (after === "absent") {
+            yield* fs.remove(path.join(project.root, input));
+          } else {
+            yield* project.write(input, sectionValue(after));
+          }
+          yield* project.write(`release-${after}`, "");
+          yield* project.write(`release-${before}`, "");
+          yield* watching.waitFor(terminal);
+
+          const runs = yield* project.runs;
+          const values = yield* project.values;
+          expect(runs).toBe(`${before}\n${after}\n`);
+          expect(values).toContain("export default [];");
+          const output = yield* Ref.get(watching.output);
+          expect(output).toContain(success);
+          expect(output).not.toContain(stale);
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    // Windows does not allow a colon in a file name.
+    it.effect.skipIf(process.platform === "win32")(
+      "regenerates a section after saving a recorded input with a colon in its name",
+      () =>
+        Effect.gen(function* () {
+          const input = "a:input.ts";
+          const project = yield* sectionProject(input);
+          yield* project.write(`confect/${input}`, sectionValue("one"));
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(success);
+          const recorded = yield* project.recordedInputs;
+          const initialValues = yield* project.values;
+          expect(recorded).toContain(quote(input));
+          expect(initialValues).toContain('export default ["one"];');
+
+          yield* project.write(`confect/${input}`, sectionValue("two"));
+          yield* watching.waitFor(success);
+          const updatedValues = yield* project.values;
+          expect(updatedValues).toContain('export default ["two"];');
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "retries preparation after saving the target of a recorded section input symlink",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* sectionProject();
+          yield* project.write("shared.ts", sectionValue("one"));
+          yield* fs.symlink(
+            "../shared.ts",
+            path.join(project.root, sectionInput),
+          );
+          const generated = yield* project.start("codegen");
+          const exitCode = yield* generated.handle.exitCode;
+          expect(exitCode).toBe(0);
+          const recorded = yield* project.recordedInputs;
+          expect(recorded).toContain(quote("section-input.ts"));
+
+          yield* project.configurePreparation();
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor("read preparation input: one");
+          yield* project.write("shared.ts", sectionValue("two"));
+          yield* project.write("release-two", "");
+          yield* project.write("release-one", "");
+          yield* watching.waitFor(terminal);
+
+          const runs = yield* project.runs;
+          const values = yield* project.values;
+          const output = yield* Ref.get(watching.output);
+          expect(runs).toBe("one\ntwo\n");
+          expect(values).toContain('export default ["two"];');
+          expect(output).toContain(success);
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "prepares once for a section input saved before the command",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* sectionProject();
+          yield* project.configurePreparation();
+          yield* project.write("release-absent", "");
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(success);
+
+          yield* project.write("section-input.tmp", sectionValue("saved"));
+          const saved = path.join(project.root, "section-input.tmp");
+          // Force the old two-second mtime check to classify this pre-command save as recent.
+          const timestamp = DateTime.toDateUtc(
+            DateTime.makeUnsafe((yield* Clock.currentTimeMillis) + 60_000),
+          );
+          yield* fs.utimes(saved, timestamp, timestamp);
+          yield* fs.rename(saved, path.join(project.root, sectionInput));
+          yield* watching.waitFor("read preparation input: saved");
+          yield* project.write("release-saved", "");
+          yield* watching.waitFor(terminal);
+
+          const runs = yield* project.runs;
+          const values = yield* project.values;
+          const output = yield* Ref.get(watching.output);
+          expect(runs).toBe("absent\nsaved\n");
+          expect(values).toContain('export default ["saved"];');
+          expect(output).not.toContain(stale);
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect.each([false, true])(
+      "bounds retries when preparation creates an unimported file (on every run: %s)",
+      (everyRun) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+appendFileSync("prepare.log", "ran\\n");
+const run = readFileSync("prepare.log", "utf8").length;
+const file = "confect/helper-" + (${everyRun} ? run : 1) + ".ts";
+if (!existsSync(file)) writeFileSync(file, "export {};\\n");`,
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(terminal);
+
+          const runs = yield* fs.readFileString(
+            path.join(project.root, "prepare.log"),
+          );
+          expect(runs).toBe("ran\nran\n");
+          const output = yield* Ref.get(watching.output);
+          expect(output).toContain(everyRun ? stale : success);
+          expect(output).not.toContain(everyRun ? success : stale);
         }).pipe(Effect.scoped),
       { timeout: 30000 },
     );
@@ -79,6 +454,9 @@ const timer = setInterval(() => {
             node: false,
             check: "() => []",
           });
+          const generated = yield* project.start("codegen");
+          const exitCode = yield* generated.handle.exitCode;
+          expect(exitCode).toBe(0);
           yield* project.write(
             "package.json",
             '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
@@ -103,6 +481,48 @@ writeFileSync(input, readFileSync(input));`,
             path.join(project.root, "prepare.log"),
           );
           expect(runs).toBe("ran\nran\n");
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "reports a preparation retry limit and waits for the next edit",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { appendFileSync, readFileSync } = require("node:fs");
+const spec = "confect/notes.spec.ts";
+const saved = readFileSync(spec, "utf8").includes("// saved after warning");
+appendFileSync("prepare.log", saved ? "saved\\n" : "unsaved\\n");
+if (!saved) appendFileSync(spec, "// prepared\\n");`,
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(path.join("convex", "notes.ts"));
+          yield* watching.waitFor(stale);
+          // Give queued watcher work time to start a command before saving.
+          yield* Effect.sleep("1 second");
+          const log = path.join(project.root, "prepare.log");
+          const cappedRuns = yield* fs.readFileString(log);
+          const output = yield* Ref.get(watching.output);
+          expect(cappedRuns, output).toBe("unsaved\nunsaved\n");
+          expect(output).not.toContain(success);
+
+          yield* project.write(
+            "confect/notes.spec.ts",
+            `${Project.spec}\n// saved after warning\n`,
+          );
+          yield* watching.waitFor(success);
+          yield* Effect.sleep("1 second");
+          const recoveredRuns = yield* fs.readFileString(log);
+          expect(recoveredRuns).toBe("unsaved\nunsaved\nsaved\n");
         }).pipe(Effect.scoped),
       { timeout: 30000 },
     );
@@ -144,6 +564,58 @@ appendFileSync("prepare.log", revision + "\\n");`,
             const runs = yield* fs.readFileString(log);
             expect(runs).toBe(expectedRuns);
           }
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "runs a preparation command added while dev is running",
+      () =>
+        Effect.gen(function* () {
+          const project = yield* Project.make;
+          yield* project.write(
+            "prepare.cjs",
+            'console.log("ran the new preparation command");',
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor(success);
+
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "confect/notes.spec.ts",
+            `${Project.spec}// saved after configuring preparation\n`,
+          );
+          yield* watching.waitFor("ran the new preparation command");
+          yield* watching.waitFor(success);
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "reports a whitespace-only preparation command and recovers on the next edit",
+      () =>
+        Effect.gen(function* () {
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"   "}}',
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor('  at ["prepare"]');
+          const output = yield* Ref.get(watching.output);
+          expect(output).toContain(
+            '\nExpected a string matching the RegExp \\S\n  at ["prepare"]\n',
+          );
+
+          yield* project.write("package.json", '{"type":"module"}');
+          yield* project.write(
+            "confect/notes.spec.ts",
+            `${Project.spec}// saved after fixing preparation\n`,
+          );
+          yield* watching.waitFor(success);
         }).pipe(Effect.scoped),
       { timeout: 30000 },
     );
