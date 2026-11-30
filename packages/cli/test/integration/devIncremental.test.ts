@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
-import { quote } from "@confect/cli/Json";
+import { quote, stringify } from "@confect/cli/Json";
 import * as Project from "./Project";
 
 const success = "Generated files are up-to-date";
@@ -16,29 +16,36 @@ const success = "Generated files are up-to-date";
 layer(NodeServices.layer, { excludeTestServices: true })(
   "built confect dev",
   (it) => {
-    it.effect(
-      "reruns preparation when a watched input changes after it was read",
-      () =>
+    it.effect.each(["imported source", "watch-only file"] as const)(
+      "reruns preparation after a save to a %s it already read",
+      (kind) =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const project = yield* Project.make;
+          const input =
+            kind === "imported source" ? "confect/settings.ts" : "settings.txt";
           yield* project.write(
             "package.json",
-            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+            stringify({
+              type: "module",
+              confect: {
+                prepare: "node prepare.cjs",
+                ...(kind === "watch-only file" ? { watch: [input] } : {}),
+              },
+            }),
           );
-          yield* project.write(
-            "confect/settings.ts",
-            'export const name = "first";',
-          );
-          yield* project.write(
-            "confect/notes.spec.ts",
-            'import "./settings";\n' + Project.spec,
-          );
+          yield* project.write(input, 'export const name = "first";');
+          if (kind === "imported source") {
+            yield* project.write(
+              "confect/notes.spec.ts",
+              'import "./settings";\n' + Project.spec,
+            );
+          }
           yield* project.write(
             "prepare.cjs",
             `const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
-const name = readFileSync("confect/settings.ts", "utf8").match(/"(.*)"/)[1];
+const name = readFileSync(${quote(input)}, "utf8").match(/"(.*)"/)[1];
 appendFileSync("prepare.log", name + "\\n");
 console.log("read settings: " + name);
 const timer = setInterval(() => {
@@ -50,10 +57,7 @@ const timer = setInterval(() => {
           );
           const watching = yield* project.start("dev");
           yield* watching.waitFor("read settings: first");
-          yield* project.write(
-            "confect/settings.ts",
-            'export const name = "second";',
-          );
+          yield* project.write(input, 'export const name = "second";');
           yield* project.write("settings-saved", "");
           yield* watching.waitFor(success);
           const files = yield* project.generatedFiles;

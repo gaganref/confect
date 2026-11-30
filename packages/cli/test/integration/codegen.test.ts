@@ -99,7 +99,7 @@ setInterval(() => {}, 1000);`,
   );
 
   it.effect(
-    "prepares sources once before codegen discovers them",
+    "prepares sources once and ignores the dev watch setting",
     () =>
       Effect.gen(function* () {
         const project = yield* Project.make;
@@ -110,7 +110,10 @@ setInterval(() => {}, 1000);`,
           "package.json",
           stringify({
             type: "module",
-            confect: { prepare: 'node prepare.cjs "two words"' },
+            confect: {
+              prepare: 'node prepare.cjs "two words"',
+              watch: ["../outside.txt"],
+            },
           }),
         );
         yield* project.write(

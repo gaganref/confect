@@ -21,6 +21,7 @@ import * as Ansi from "../Ansi.js";
 import { renderCodegenError } from "../CodegenError.js";
 import * as SyncState from "../SyncState.js";
 import type { OptionalFile } from "../EntryPoint.js";
+import * as WatchFiles from "../WatchFiles.js";
 import * as Watcher from "../Watcher.js";
 import * as Evaluation from "../Evaluation.js";
 import { ConvexDirectory } from "../ConvexDirectory.js";
@@ -136,7 +137,8 @@ export const devHandler = Effect.gen(function* () {
   yield* logPending("Performing initial sync…");
   const previousFunctionPaths = yield* Evaluation.loadPreviousFunctionPaths;
 
-  const watcher = yield* Watcher.make();
+  const watchPaths = yield* WatchFiles.readPaths;
+  const watcher = yield* Watcher.make(watchPaths);
 
   yield* Effect.all([watcher.run, syncLoop(previousFunctionPaths, watcher)], {
     concurrency: "unbounded",
@@ -246,10 +248,10 @@ const prepareForSync = Effect.fnUntraced(function* (
 
   const { snapshot } = yield* watcher.preparationInputs;
   const prepare = ProjectPreparation.execute(command.value).pipe(
+    Effect.andThen(watcher.collectPreparationChanges),
     Effect.mapError((error) =>
       Evaluation.EvaluationError.make({ diagnostic: error.message }),
     ),
-    Effect.andThen(watcher.collectPreparationChanges),
     Effect.tap((changes) =>
       Ref.update(optionalPending, HashSet.union(changes.optional)),
     ),

@@ -21,10 +21,9 @@ import type {
 import * as TableModule from "@confect/cli/TableModule";
 import type { generateWithSnapshot } from "@confect/cli/confect/codegen";
 import { codegenHandler } from "@confect/cli/confect/codegen";
-import type {
-  InvalidPackageJsonError,
-  PrepareCommandFailed,
-} from "@confect/cli/ProjectPreparation";
+import type { InvalidPackageJsonError } from "@confect/cli/ProjectConfig";
+import type { PrepareCommandFailed } from "@confect/cli/ProjectPreparation";
+import type { InvalidWatchPath } from "@confect/cli/WatchFiles";
 import { dev } from "@confect/cli/confect/dev";
 import type { OperationError } from "@confect/cli/Watcher";
 import { generateFunctions, writeGroups } from "@confect/cli/FunctionModule";
@@ -107,6 +106,7 @@ it("preserves actual workflow inputs and inferred result, error, and service typ
       | ConfectDirectoryNotFoundError
       | ConvexDirectoryNotFoundError
       | InvalidConvexJsonError
+      | InvalidWatchPath
       | ProjectRootNotFoundError
       | Schema.SchemaError
       | PlatformError,

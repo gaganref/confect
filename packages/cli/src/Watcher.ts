@@ -32,6 +32,7 @@ import * as BundleRequire from "bundle-require";
 import * as esbuild from "esbuild";
 import * as Bundler from "./Bundler.js";
 import * as WatchBuild from "./WatchBuild.js";
+import * as WatchFiles from "./WatchFiles.js";
 import * as WatchTopology from "./WatchTopology.js";
 import * as SyncState from "./SyncState.js";
 import type { Pending } from "./SyncState.js";
@@ -135,11 +136,19 @@ export const ReportedBuildFailure = Schema.Struct({
 /**
  * @internal
  */
-export const make = Effect.fnUntraced(function* () {
+export const make = Effect.fnUntraced(function* (
+  watchPaths: Option.Option<WatchFiles.Paths> = Option.none(),
+) {
   const quiescence = yield* CoalesceQuiescence;
   const signal = yield* Queue.sliding<void>(1);
   const pendingRef = yield* Ref.make<Pending>(SyncState.empty);
   const restartQueue = yield* Queue.sliding<void>(1);
+  const watchFiles = yield* WatchFiles.make(
+    watchPaths,
+    Ref.update(pendingRef, SyncState.full).pipe(
+      Effect.andThen(Queue.offer(signal, undefined)),
+    ),
+  );
   const state: State = {
     lifecycle: yield* Ref.make<WatcherLifecycle>(
       WatcherLifecycle.Uninitialized(),
@@ -162,6 +171,7 @@ export const make = Effect.fnUntraced(function* () {
   >(Effect.void);
   return {
     run: Effect.gen(function* () {
+      yield* watchFiles.refresh;
       const structure = yield* RestoreWatcher.make(
         confectStructureWatcher(signal, pendingRef, restart, restartEntry),
       );
@@ -172,6 +182,7 @@ export const make = Effect.fnUntraced(function* () {
             entryPointsWatcher(signal, pendingRef, restartQueue, state),
           ),
           structure.failure,
+          watchFiles.run,
           convexConfigStructureWatcher(restart, state.declared),
         ],
         { concurrency: "unbounded" },
@@ -185,10 +196,18 @@ export const make = Effect.fnUntraced(function* () {
       Effect.andThen(Ref.set(pendingRef, SyncState.empty)),
     ),
     refresh: refresh(state),
-    preparationInputs: preparationInputs(state.observation),
+    preparationInputs: preparationInputs(state.observation).pipe(
+      Effect.map(({ snapshot }) => ({
+        snapshot: Effect.all({
+          sources: snapshot,
+          watchFiles: watchFiles.revision,
+        }),
+      })),
+    ),
     // Fold source changes observed after preparation into the full generation
     // about to read them. Reconcile the entry points before taking that work.
-    collectPreparationChanges: restart.pipe(
+    collectPreparationChanges: watchFiles.refresh.pipe(
+      Effect.andThen(restart),
       Effect.andThen(
         drainUntilQuiescent(signal, quiescence, COALESCE_MAX_WAIT),
       ),

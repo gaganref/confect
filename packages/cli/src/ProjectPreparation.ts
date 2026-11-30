@@ -1,32 +1,16 @@
 import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcessSpawner";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import { ConvexDirectory } from "./ConvexDirectory.js";
+import * as ProjectConfig from "./ProjectConfig.js";
 import { ProjectRoot } from "./ProjectRoot.js";
 
-const packageConfig = Schema.fromJsonString(
-  Schema.Struct({ confect: Schema.optionalKey(Schema.Unknown) }),
-);
 const prepareConfig = Schema.Struct({
   prepare: Schema.String.check(Schema.isPattern(/\S/)),
 });
-
-/**
- * @internal
- */
-export class InvalidPackageJsonError extends Schema.TaggedError<
-  InvalidPackageJsonError,
-  { readonly brand: unique symbol }
->()("InvalidPackageJsonError", { path: Schema.String, detail: Schema.String }) {
-  override get message() {
-    return `Failed to parse ${this.path}: ${this.detail}`;
-  }
-}
 
 /**
  * @internal
@@ -48,24 +32,7 @@ export class PrepareCommandFailed extends Schema.TaggedError<
 export const readCommand = Effect.gen(function* () {
   if ((yield* ConvexDirectory.target).kind === "component")
     return Option.none();
-  const cwd = yield* ProjectRoot.get;
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const packageJson = path.join(cwd, "package.json");
-  const contents = yield* fs.readFileString(packageJson).pipe(
-    Effect.catchIf(
-      (error) => error.reason._tag === "NotFound",
-      () => Effect.succeed("{}"),
-    ),
-  );
-  const { confect } = yield* Schema.decodeEffect(packageConfig)(contents).pipe(
-    Effect.mapError((error) =>
-      InvalidPackageJsonError.make({
-        path: packageJson,
-        detail: error.message,
-      }),
-    ),
-  );
+  const confect = yield* ProjectConfig.read;
   if (!Predicate.hasProperty(confect, "prepare")) return Option.none();
   const { prepare } = yield* Schema.decodeUnknownEffect(prepareConfig)(confect);
 

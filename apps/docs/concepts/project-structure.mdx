@@ -60,7 +60,8 @@ Set `confect.prepare` in the application's `package.json` to run a command that 
 ```json
 {
   "confect": {
-    "prepare": "node scripts/prepare-confect.mjs"
+    "prepare": "node scripts/prepare-confect.mjs",
+    "watch": ["config/catalog.json"]
   }
 }
 ```
@@ -71,9 +72,11 @@ Create the `confect/` directory before you run Confect. It can be empty if the c
 
 The command runs before source discovery in `confect codegen` and before each regeneration in `confect dev`. This includes deployments that run `confect codegen` before the push. With `confect.prepare` set, every edit that triggers generation runs a full generation. Edits that only validate implementations skip preparation.
 
-`confect dev` watches `confect/app.ts`, `env.ts`, `runtime.ts`, tables, specs, implementations, and the legacy `http.ts`, `crons.ts`, and `auth.ts` entry points under `confect/`. It also watches their bundled imports, hand-written `convex/convex.config.ts` and its bundled imports, and TypeScript files recorded as manifest section inputs. Adding or removing a `.ts` file under `confect/` outside `_generated/` can also trigger generation. Changes to inputs outside these watch paths do not trigger preparation.
+`confect dev` watches `confect/app.ts`, `env.ts`, `runtime.ts`, tables, specs, implementations, and the legacy `http.ts`, `crons.ts`, and `auth.ts` entry points under `confect/`. It also watches their bundled imports, hand-written `convex/convex.config.ts` and its bundled imports, and TypeScript files recorded as manifest section inputs. Adding or removing a `.ts` file under `confect/` outside `_generated/` can also trigger generation.
 
-Finish all source writes before the command exits. Confect waits for a quiet period of `--coalesce-ms` (50 ms by default) and picks up new source files in the current generation. If the contents or presence of an already watched source changes during preparation, Confect runs the command once more. Write files only when their contents change, and keep the output stable for the same inputs.
+Use `confect.watch` for files that should trigger regeneration, such as preparation inputs that your Confect source never imports. List exact file paths relative to the package directory. Dev watches for edits, replacements, creation, and removal. You can list files before they exist. The setting applies to application dev sessions, and a listed path by itself contributes no content to the manifest digest. Restart dev after changing the list.
+
+Finish all source writes before the command exits. Confect waits for a quiet period of `--coalesce-ms` (50 ms by default) and picks up new source files in the current generation. During preparation, a change to an already watched source’s contents or presence triggers one retry. A change to a file listed in `confect.watch` also triggers a retry. Write files only when their contents change, and keep the output stable for the same inputs.
 
 If a watched source changes again during the retry, Confect warns that it reached the retry limit and generates from the files on disk. Save a watched input to run preparation again.
 

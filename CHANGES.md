@@ -2810,6 +2810,15 @@ sync. If a watched input changes again, dev warns and generates from disk
 without reporting that the files are up to date. Changeset:
 `retry-dev-preparation.md`. Upstream: no proposal submitted.
 
+### Watch extra files in dev
+
+List exact package-relative paths in `confect.watch` to run full dev
+generation when an extra file is edited, replaced, created, or removed.
+Preparation runs first if configured and retries if a listed file changes
+during the command. The watch list applies only to application dev and
+adds no source inputs to the manifest digest. Changeset:
+`dev-watch-paths.md`. Upstream: no proposal submitted.
+
 ### Directory order
 
 Codegen's output no longer depends on the order Node lists a directory in. Node's
