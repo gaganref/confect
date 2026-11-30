@@ -185,6 +185,7 @@ export const make = Effect.fnUntraced(function* () {
       Effect.andThen(Ref.set(pendingRef, SyncState.empty)),
     ),
     refresh: refresh(state),
+    preparationInputs: preparationInputs(state.observation),
     // Fold source changes observed after preparation into the full generation
     // about to read them. Reconcile the entry points before taking that work.
     collectPreparationChanges: restart.pipe(
@@ -227,6 +228,60 @@ export const make = Effect.fnUntraced(function* () {
 });
 
 export type Watcher = Effect.Success<ReturnType<typeof make>>;
+
+// Preparation can create new sources that discovery should absorb on this
+// sync. Compare only paths already known before the command started.
+const preparationInputs = Effect.fnUntraced(function* (
+  observation: State["observation"],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const confectDirectory = yield* ConfectDirectory.get;
+  const realConfectDirectory = yield* fs
+    .realPath(confectDirectory)
+    .pipe(Effect.orElseSucceed(() => confectDirectory));
+  const generatedPrefix =
+    path.join(realConfectDirectory, "_generated") + path.sep;
+  const states = yield* Ref.get(observation);
+  const sections = yield* SectionFiles.inputs.pipe(
+    Effect.orElseSucceed(() => []),
+  );
+  const files = new Set(
+    Array.map(sections, (file) => path.resolve(realConfectDirectory, file)),
+  );
+  for (const build of HashMap.values(states)) {
+    for (const file of HashMap.keys(WatchBuild.fingerprints(build)))
+      files.add(file);
+    const last = WatchBuild.lastSuccessful(build);
+    if (Option.isSome(last)) {
+      for (const file of HashMap.keys(last.value.fingerprints)) files.add(file);
+    }
+  }
+  const sources = Array.filter(
+    [...files],
+    (file) => !String.startsWith(generatedPrefix)(file),
+  );
+  const snapshot = Effect.gen(function* () {
+    const cryptoContext = yield* Layer.build(NodeCrypto.layerDigest);
+    const digest = Context.get(cryptoContext, Digest.Digest);
+    return yield* Effect.forEach(
+      sources,
+      (file) => fingerprint(fs, digest, file).pipe(Effect.option),
+      { concurrency: 8 },
+    );
+  }).pipe(Effect.scoped);
+  return { snapshot };
+});
+
+const fingerprint = (
+  fs: FileSystem.FileSystem,
+  digest: Digest.Digest["Service"],
+  file: string,
+) =>
+  fs.readFile(file).pipe(
+    Effect.flatMap((contents) => digest.digest(Digest.sha256, contents)),
+    Effect.map(Hex.encode),
+  );
 
 const drainUntilQuiescent = Effect.fnUntraced(function* (
   signal: Queue.Queue<void>,
@@ -315,21 +370,17 @@ const esbuildOptions = (
           build.onLoad({ filter: /.*/ }, (args) =>
             Effect.runPromise(
               Effect.gen(function* () {
-                const fingerprint = yield* fs.readFile(args.path).pipe(
-                  Effect.flatMap((contents) =>
-                    digest.digest(Digest.sha256, contents),
-                  ),
-                  Effect.map(Hex.encode),
+                const captured = yield* fingerprint(fs, digest, args.path).pipe(
                   Effect.result,
                 );
                 yield* Ref.update(captureRef, (capture) =>
-                  Result.isSuccess(fingerprint)
+                  Result.isSuccess(captured)
                     ? {
                         ...capture,
                         fingerprints: HashMap.set(
                           capture.fingerprints,
                           args.path,
-                          fingerprint.success,
+                          captured.success,
                         ),
                       }
                     : {
@@ -339,7 +390,7 @@ const esbuildOptions = (
                           args.path,
                           WatchBuild.Failure.InputCaptureFailed({
                             file: args.path,
-                            cause: fingerprint.failure,
+                            cause: captured.failure,
                           }),
                         ),
                       },

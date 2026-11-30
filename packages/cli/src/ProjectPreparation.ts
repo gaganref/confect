@@ -1,6 +1,7 @@
 import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcessSpawner";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -40,12 +41,13 @@ export class PrepareCommandFailed extends Schema.TaggedError<
 }
 
 /**
- * Run the app's preparation before generation. Returns whether it ran.
+ * Read the app's preparation command.
  *
  * @internal
  */
-export const run = Effect.gen(function* () {
-  if ((yield* ConvexDirectory.target).kind === "component") return false;
+export const readCommand = Effect.gen(function* () {
+  if ((yield* ConvexDirectory.target).kind === "component")
+    return Option.none();
   const cwd = yield* ProjectRoot.get;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -64,10 +66,18 @@ export const run = Effect.gen(function* () {
       }),
     ),
   );
-  if (!Predicate.hasProperty(confect, "prepare")) return false;
+  if (!Predicate.hasProperty(confect, "prepare")) return Option.none();
   const { prepare } = yield* Schema.decodeUnknownEffect(prepareConfig)(confect);
 
-  const code = yield* ChildProcess.make(prepare, {
+  return Option.some(prepare);
+});
+
+/**
+ * @internal
+ */
+export const execute = Effect.fnUntraced(function* (command: string) {
+  const cwd = yield* ProjectRoot.get;
+  const code = yield* ChildProcess.make(command, {
     cwd,
     shell: true,
     extendEnv: true,
@@ -82,5 +92,18 @@ export const run = Effect.gen(function* () {
     Effect.provide(NodeChildProcessSpawner.layer),
   );
   if (code !== 0) return yield* PrepareCommandFailed.make({ exitCode: code });
-  return true;
 });
+
+/**
+ * Run the app's preparation before generation. Returns whether it ran.
+ *
+ * @internal
+ */
+export const run = readCommand.pipe(
+  Effect.flatMap(
+    Option.match({
+      onNone: () => Effect.succeed(false),
+      onSome: (command) => execute(command).pipe(Effect.as(true)),
+    }),
+  ),
+);

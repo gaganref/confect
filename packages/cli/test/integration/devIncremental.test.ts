@@ -17,6 +17,58 @@ layer(NodeServices.layer, { excludeTestServices: true })(
   "built confect dev",
   (it) => {
     it.effect(
+      "reruns preparation when a watched input changes after it was read",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "confect/settings.ts",
+            'export const name = "first";',
+          );
+          yield* project.write(
+            "confect/notes.spec.ts",
+            'import "./settings";\n' + Project.spec,
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const name = readFileSync("confect/settings.ts", "utf8").match(/"(.*)"/)[1];
+appendFileSync("prepare.log", name + "\\n");
+console.log("read settings: " + name);
+const timer = setInterval(() => {
+  if (!existsSync("settings-saved")) return;
+  clearInterval(timer);
+  writeFileSync("confect/prepared.spec.ts", ${quote(Project.spec)}.replace('"list"', '"' + name + '"'));
+  writeFileSync("confect/prepared.impl.ts", ${quote(pipe(Project.impl, Str.replace('"./notes.spec"', '"./prepared.spec"')))}.replace('"list"', '"' + name + '"'));
+}, 10);`,
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor("read settings: first");
+          yield* project.write(
+            "confect/settings.ts",
+            'export const name = "second";',
+          );
+          yield* project.write("settings-saved", "");
+          yield* watching.waitFor(success);
+          const files = yield* project.generatedFiles;
+          expect(files[path.join("convex", "prepared.ts")]).toContain(
+            "export const second",
+          );
+          const runs = yield* fs.readFileString(
+            path.join(project.root, "prepare.log"),
+          );
+          expect(runs).toBe("first\nsecond\n");
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
       "generates prepared source and a different spec saved during preparation in one sync",
       () =>
         Effect.gen(function* () {
@@ -55,7 +107,7 @@ const timer = setInterval(() => {
           const runs = yield* fs.readFileString(
             path.join(project.root, "prepare.log"),
           );
-          expect(runs).toBe("ran\n");
+          expect(runs).toBe("ran\nran\n");
           const files = yield* project.generatedFiles;
           expect(files[path.join("convex", "prepared.ts")]).toContain(
             "export const list",
@@ -103,6 +155,47 @@ writeFileSync(input, readFileSync(input));`,
             path.join(project.root, "prepare.log"),
           );
           expect(runs).toBe("ran\nran\n");
+        }).pipe(Effect.scoped),
+      { timeout: 30000 },
+    );
+
+    it.effect(
+      "reports a preparation retry limit and waits for the next edit",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const project = yield* Project.make;
+          yield* project.write(
+            "package.json",
+            '{"type":"module","confect":{"prepare":"node prepare.cjs"}}',
+          );
+          yield* project.write(
+            "prepare.cjs",
+            `const { appendFileSync, existsSync } = require("node:fs");
+appendFileSync("prepare.log", "ran\\n");
+if (!existsSync("stop-writing")) {
+  appendFileSync("confect/notes.spec.ts", "// prepared\\n");
+}`,
+          );
+          const watching = yield* project.start("dev");
+          yield* watching.waitFor("The retry limit was reached");
+          yield* watching.waitFor(path.join("convex", "notes.ts"));
+          yield* Effect.sleep("1 second");
+          const log = path.join(project.root, "prepare.log");
+          const cappedRuns = yield* fs.readFileString(log);
+          expect(cappedRuns).toBe("ran\nran\n");
+          const output = yield* Ref.get(watching.output);
+          expect(output).not.toContain(success);
+
+          yield* project.write("stop-writing", "");
+          yield* project.write(
+            "confect/notes.spec.ts",
+            `${Project.spec}// saved after the retry limit\n`,
+          );
+          yield* watching.waitFor(success);
+          const recoveredRuns = yield* fs.readFileString(log);
+          expect(recoveredRuns).toBe("ran\nran\nran\n");
         }).pipe(Effect.scoped),
       { timeout: 30000 },
     );
