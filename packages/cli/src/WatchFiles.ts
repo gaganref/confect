@@ -154,7 +154,7 @@ export const make = Effect.fn("WatchFiles.make")(function* (
 ) {
   if (Option.isNone(paths)) {
     return {
-      refresh: Effect.succeed<Array<Option.Option<string>>>([]),
+      refresh: Effect.succeed({ hashes: [], paths: new Set<string>() }),
       run: Effect.void,
       start: Effect.void,
     };
@@ -219,15 +219,18 @@ export const make = Effect.fn("WatchFiles.make")(function* (
           subscription.children.add(name);
         };
 
-        const hashes = yield* Effect.forEach(
+        const inputs = yield* Effect.forEach(
           files,
           (file) =>
             Effect.gen(function* () {
               const resolved = yield* resolve(root, file, observeChild);
-              if (Option.isNone(resolved)) return Option.none<string>();
-              return yield* ifPresent(
+              if (Option.isNone(resolved)) {
+                return { file: file.absolute, hash: Option.none<string>() };
+              }
+              const hash = yield* ifPresent(
                 WatchBuild.fingerprint(fs, digest, resolved.value),
               );
+              return { file: resolved.value, hash };
             }),
           { concurrency: 8 },
         );
@@ -242,10 +245,14 @@ export const make = Effect.fn("WatchFiles.make")(function* (
           }
         }
 
+        const hashes = Array.map(inputs, ({ hash }) => hash);
         const prior = yield* Ref.getAndSet(previous, Option.some(hashes));
         if (Option.isSome(prior) && !Equal.equals(prior.value, hashes))
           yield* onChange;
-        return hashes;
+        return {
+          hashes,
+          paths: new Set(Array.map(inputs, ({ file }) => file)),
+        };
       }),
     );
 

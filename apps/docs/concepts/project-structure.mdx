@@ -78,6 +78,8 @@ Use `confect.watch` for files that should trigger regeneration, such as preparat
 
 Finish all source writes before the command exits. Confect waits for a quiet period of `--coalesce-ms` (50 ms by default) and picks up new source files in the current generation. If a watched source or a listed file appears, disappears, or changes bytes during preparation, Confect runs the command once more. This includes source files created by the command itself. Keep the output stable for the same inputs.
 
+For a manifest section input first discovered during generation, Confect uses its modification time to detect an edit during preparation. Confect misses such an edit only if the file's modification time still predates the command's start rounded down to a two-second boundary.
+
 If an input changes again during the retry, Confect generates from the files on disk and reports that the prepared output may be stale. Save a watched input to run preparation again. If two saves restore the original bytes before the command finishes, Confect can miss the middle value even when the command read it.
 
 Confect forwards both output streams. A failure stops the current generation. In dev, the watcher stays active for the next edit. On POSIX, cancellation sends `SIGTERM` and gives the command up to one second before escalating to `SIGKILL`. On Windows, cancellation forcefully ends the process tree immediately.
