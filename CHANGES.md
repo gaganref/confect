@@ -1816,6 +1816,17 @@ because `@confect/react` already peers core, so React users install nothing new.
 Changeset: `core-stream-pagination.md`.
 Upstream: unrecorded.
 
+### Import the optimistic local store without React
+
+`OptimisticLocalStore` moved from `@confect/react` to `@confect/core`. The
+module imports only core, `effect` and a type from `convex/browser`, but its
+only home peered `react`, so a client without React could not load it under
+strict peers. `@confect/react` re-exports it as core's own, and its
+`OptimisticLocalStore` subpath stays.
+
+Changeset: `core-optimistic-local-store.md`.
+Upstream: unrecorded.
+
 ## Component authoring and contracts
 
 ### Describe public functions

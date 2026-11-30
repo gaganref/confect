@@ -306,6 +306,10 @@ const DeleteNote = ({ noteId }: { noteId: string }) => {
 };
 ```
 
+### Optimistic updates
+
+`withOptimisticUpdate` attaches an optimistic update to the function, as `convex/react` does. The update receives an `OptimisticLocalStore` and the decoded args. The store takes query refs and reads and writes decoded values, with `Option.none()` for a query that is not in the store. `@confect/core` exports `OptimisticLocalStore`, so a client without React can wrap Convex's store with `OptimisticLocalStore.make`.
+
 ## `useAction`
 
 Same shape as `useMutation`: returns `Promise<A>` when the ref has no `error` schema, and `Promise<Result<A, E>>` when it does.
