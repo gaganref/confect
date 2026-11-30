@@ -73,9 +73,9 @@ The command runs before source discovery in `confect codegen` and before each re
 
 `confect dev` watches `confect/app.ts`, `env.ts`, `runtime.ts`, tables, specs, implementations, and the legacy `http.ts`, `crons.ts`, and `auth.ts` entry points under `confect/`. It also watches their bundled imports, hand-written `convex/convex.config.ts` and its bundled imports, and TypeScript files recorded as manifest section inputs. Adding or removing a `.ts` file under `confect/` outside `_generated/` can also trigger generation. Changes to inputs outside these watch paths do not trigger preparation.
 
-Finish all source writes before the command exits. Confect waits for a quiet period of `--coalesce-ms` (50 ms by default) before it checks for changes. It runs the command once more if a known input changed bytes or presence, or if a file was created or deleted in the watched paths above while the command ran. This includes the command's own writes, so a command that changes source runs twice for that edit.
+Finish all source writes before the command exits. Confect waits for a quiet period of `--coalesce-ms` (50 ms by default) before it checks for changes. It reruns the command once if a known input changed bytes or presence, or if a watched path appears or disappears between checks. This includes the command's own writes, so a command that changes source runs twice for that edit.
 
-Confect cannot see an edit in place during the command to an existing file it has yet to discover as an input. It can also miss a save that is undone before it checks again, including a save undone just after the command exits.
+While the command runs, Confect misses edits and replacements of files it has yet to discover as inputs if the same paths are present before and after. It can also miss a save that is undone before it checks again, including a save undone just after the command exits.
 
 If Confect sees another change during the retry, it generates from the files on disk and reports that the prepared output may be stale. Save a watched input to run preparation again.
 
