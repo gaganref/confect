@@ -107,6 +107,7 @@ it("preserves actual workflow inputs and inferred result, error, and service typ
       | ConfectDirectoryNotFoundError
       | ConvexDirectoryNotFoundError
       | InvalidConvexJsonError
+      | InvalidPackageJsonError
       | ProjectRootNotFoundError
       | Schema.SchemaError
       | PlatformError,

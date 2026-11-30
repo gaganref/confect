@@ -189,8 +189,7 @@ export const make = Effect.fnUntraced(function* () {
       Effect.andThen(Ref.set(pendingRef, SyncState.empty)),
     ),
     refresh: refresh(state),
-    preparationInputs: preparationInputs(state.observation, digest),
-    newSectionInputChanged,
+    preparationInputs: preparationInputs(state, digest),
     // Fold source changes observed after preparation into the full generation
     // about to read them. Reconcile the entry points before taking that work.
     collectPreparationChanges: restart.pipe(
@@ -271,37 +270,33 @@ const sectionInputPaths = Effect.fnUntraced(function* (directory: string) {
   return Array.getSomes(sectionPaths);
 });
 
-const newSectionInputChanged = Effect.fnUntraced(function* (
-  before: HashMap.HashMap<string, string>,
-  startedAt: number,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const directory = yield* resolveConfectDirectory;
-  const sectionPaths = yield* sectionInputPaths(directory);
-  // FAT modification times have two-second resolution.
-  const earliest = Math.floor(startedAt / 2000) * 2000;
-  const changed = yield* Effect.findFirst(sectionPaths, (file) =>
-    HashMap.has(before, file)
-      ? Effect.succeed(false)
-      : fs.stat(file).pipe(
-          Effect.map(({ mtime }) =>
-            Option.exists(mtime, (time) => time.getTime() >= earliest),
-          ),
-          Effect.orElseSucceed(() => false),
-        ),
-  );
-  return Option.isSome(changed);
-});
-
 const preparationInputs = Effect.fnUntraced(function* (
-  observation: State["observation"],
+  state: State,
   digest: Digest.Digest["Service"],
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* resolveConfectDirectory;
   const generatedPrefix = path.join(directory, "_generated") + path.sep;
-  const states = yield* Ref.get(observation);
+  const paths = yield* fs
+    .readDirectory(directory, { recursive: true })
+    .pipe(
+      Effect.orElseSucceed(Array.empty<string>),
+      Effect.map(
+        Array.filter(
+          (file) =>
+            String.endsWith(".ts")(file) &&
+            !String.split(/[/\\]/)(file).includes("_generated"),
+        ),
+      ),
+    );
+  const convexDirectory = yield* ConvexDirectory.get;
+  const declared = yield* Ref.get(state.declared);
+  const configFile = path.join(convexDirectory, CONVEX_CONFIG_FILENAME);
+  const configPresent =
+    !declared &&
+    (yield* fs.exists(configFile).pipe(Effect.orElseSucceed(() => false)));
+  const states = yield* Ref.get(state.observation);
   const sectionPaths = yield* sectionInputPaths(directory);
   const files = new Set(sectionPaths);
   for (const build of HashMap.values(states)) {
@@ -325,7 +320,11 @@ const preparationInputs = Effect.fnUntraced(function* (
       ),
     { concurrency: 8 },
   );
-  return HashMap.fromIterable(Array.getSomes(captured));
+  return {
+    paths: HashSet.fromIterable(paths),
+    configPresent,
+    hashes: HashMap.fromIterable(Array.getSomes(captured)),
+  };
 });
 
 const fingerprint = (
