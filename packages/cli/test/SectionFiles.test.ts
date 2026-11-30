@@ -1,8 +1,13 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { ConfectDirectory } from "@confect/cli/ConfectDirectory";
 import * as Result from "effect/Result";
 import { quote } from "@confect/cli/Json";
 import type { ManifestSection } from "@confect/core";
-import { describe, expect, it } from "@effect/vitest";
-import { builtIn, claims } from "@confect/cli/SectionFiles";
+import { describe, expect, it, layer } from "@effect/vitest";
+import { builtIn, claims, inputs } from "@confect/cli/SectionFiles";
 import * as Array from "effect/Array";
 import * as Rec from "effect/Record";
 
@@ -214,4 +219,28 @@ describe("SectionFiles", () => {
       },
     });
   });
+});
+
+layer(NodeServices.layer)("SectionFiles inputs", (suite) => {
+  suite.effect("skips paths that leave the Confect source directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const confect = path.join(root, "confect");
+      const generated = path.join(confect, "_generated");
+      yield* fs.makeDirectory(generated, { recursive: true });
+      const outside = path.join(root, "outside.ts");
+      yield* fs.writeFileString(outside, "");
+      yield* fs.writeFileString(path.join(confect, "input.ts"), "");
+      yield* fs.writeFileString(
+        path.join(generated, "sectionInputs.json"),
+        `["input.ts", "../outside.ts", ${quote(outside)}]`,
+      );
+      const actual = yield* Effect.provideService(inputs, ConfectDirectory, {
+        get: Effect.succeed(confect),
+      });
+      expect(actual).toEqual(["input.ts"]);
+    }).pipe(Effect.scoped),
+  );
 });

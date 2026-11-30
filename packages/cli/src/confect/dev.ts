@@ -233,35 +233,29 @@ const logChangedWatcherMessages = Effect.fnUntraced(function* (
 
 type Preparation = "Skipped" | "Prepared" | "RetryLimitReached";
 
+const logStalePreparation = logWarn(
+  "Prepared output may be stale. Save an input to retry.",
+);
+
 const prepareForSync = Effect.fnUntraced(function* (
   watcher: Watcher.Watcher,
   optionalPending: Ref.Ref<HashSet.HashSet<OptionalFile>>,
 ) {
-  const command = yield* ProjectPreparation.readCommand.pipe(
-    Effect.mapError((error) =>
-      Evaluation.EvaluationError.make({ diagnostic: error.message }),
-    ),
-  );
+  const command = yield* ProjectPreparation.readCommand;
   if (Option.isNone(command)) return "Skipped" satisfies Preparation;
 
-  const { snapshot } = yield* watcher.preparationInputs;
-  const prepare = ProjectPreparation.execute(command.value).pipe(
-    Effect.mapError((error) =>
-      Evaluation.EvaluationError.make({ diagnostic: error.message }),
-    ),
-    Effect.andThen(watcher.collectPreparationChanges),
-    Effect.tap((changes) =>
-      Ref.update(optionalPending, HashSet.union(changes.optional)),
-    ),
-    Effect.andThen(snapshot),
-  );
+  const prepare = Effect.gen(function* () {
+    const before = yield* watcher.preparationInputs;
+    yield* ProjectPreparation.execute(command.value);
+    const changes = yield* watcher.collectPreparationChanges;
+    yield* Ref.update(optionalPending, HashSet.union(changes.optional));
+    const after = yield* watcher.preparationInputs;
+    return Equal.equals(before, after);
+  });
 
-  const before = yield* snapshot;
-  const after = yield* prepare;
-  if (Equal.equals(before, after)) return "Prepared" satisfies Preparation;
-  const retried = yield* prepare;
+  if (yield* prepare) return "Prepared" satisfies Preparation;
   return (
-    Equal.equals(after, retried) ? "Prepared" : "RetryLimitReached"
+    (yield* prepare) ? "Prepared" : "RetryLimitReached"
   ) satisfies Preparation;
 });
 
@@ -292,7 +286,6 @@ const syncLoop = Effect.fnUntraced(function* (
 
   return yield* Effect.forever(
     Effect.gen(function* () {
-      yield* Effect.logDebug("Running sync loop…");
       const taken = yield* watcher.next;
 
       const phase = yield* Ref.get(phaseRef);
@@ -308,6 +301,7 @@ const syncLoop = Effect.fnUntraced(function* (
       )
         return;
 
+      yield* Effect.logDebug("Running sync loop…");
       const dirty = {
         ...taken,
         optional: yield* Ref.updateAndGet(
@@ -324,6 +318,9 @@ const syncLoop = Effect.fnUntraced(function* (
         !HashSet.isEmpty(planned.optional);
       const prepared = yield* generates
         ? prepareForSync(watcher, optionalPendingRef).pipe(
+            Effect.mapError((error) =>
+              Evaluation.EvaluationError.make({ diagnostic: error.message }),
+            ),
             Evaluation.catchAndLog,
           )
         : Effect.succeedSome<Preparation>("Skipped");
@@ -343,11 +340,6 @@ const syncLoop = Effect.fnUntraced(function* (
           ).optional
         : planned.optional;
       const operation = ran ? SyncState.Operation.Generate() : initialOperation;
-      if (retryLimitReached) {
-        yield* logWarn(
-          "Watched inputs changed again during confect.prepare. The retry limit was reached. Save an input to run preparation again.",
-        );
-      }
       yield* Effect.logDebug("Planned development sync").pipe(
         Effect.annotateLogs({
           phase: phase._tag,
@@ -456,7 +448,10 @@ const syncLoop = Effect.fnUntraced(function* (
       if (!retryLimitReached && SyncState.shouldRetry(phase, outcome)) {
         yield* watcher.requestRetry;
       }
-      if (!SyncState.Outcome.$is("Succeeded")(outcome)) return;
+      if (!SyncState.Outcome.$is("Succeeded")(outcome)) {
+        if (retryLimitReached) yield* logStalePreparation;
+        return;
+      }
 
       const dirtyOptionalFiles = [
         ...(HashSet.has(optional, "Http")
@@ -478,10 +473,13 @@ const syncLoop = Effect.fnUntraced(function* (
       if (SyncState.needsDeploymentNotification(phase))
         yield* touchConvexSchema;
 
-      const remaining = yield* watcher.pending;
-      if (!retryLimitReached && !SyncState.isDirty(remaining)) {
-        yield* logSuccess("Generated files are up-to-date");
+      if (retryLimitReached) {
+        yield* logStalePreparation;
+        return;
       }
+      const remaining = yield* watcher.pending;
+      if (!SyncState.isDirty(remaining))
+        yield* logSuccess("Generated files are up-to-date");
     }),
   );
 });

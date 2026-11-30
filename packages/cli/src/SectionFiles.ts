@@ -816,10 +816,18 @@ const writeOwned = Effect.fnUntraced(function* (
  *
  * @internal
  */
-export const inputs = Effect.map(
-  Effect.all([record(INPUTS), record(VERIFY_INPUTS)]),
-  ([rendered, verified]) => [...new Set([...rendered, ...verified])].sort(),
-);
+export const inputs = Effect.gen(function* () {
+  const path = yield* Path.Path;
+  const [rendered, verified] = yield* Effect.all([
+    record(INPUTS),
+    record(VERIFY_INPUTS),
+  ]);
+  return Arr.filter([...new Set([...rendered, ...verified])].sort(), (file) => {
+    if (path.isAbsolute(file) || /^(?:[a-z]:|[/\\])/i.test(file)) return false;
+    const normalized = toPosixPath(path, path.normalize(file));
+    return normalized !== "." && normalized !== ".." && isInput(normalized);
+  });
+});
 
 /**
  * The first path from `_generated/sections` down to the group file `file` that

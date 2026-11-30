@@ -2803,11 +2803,11 @@ Changeset: `project-prepare-command.md`, for `@confect/cli`. Upstream: no propos
 
 ### Retry preparation after a watched input changes
 
-Dev compares its known source inputs before and after running `confect.prepare`.
-A change can mean the command read an older value, so dev reruns preparation
-once. It folds newly generated sources and identical rewrites into the same
-sync. If a watched input changes again, dev warns and generates from disk
-without reporting that the files are up to date. Changeset:
+Dev rediscovers watched source inputs after running `confect.prepare`.
+A source that appears, disappears, or changes bytes can mean the command
+read an older value, so dev reruns preparation once. If a watched input
+changes again, dev generates from disk and ends the pass with a stale-output
+warning. Changeset:
 `retry-dev-preparation.md`. Upstream: no proposal submitted.
 
 ### Directory order
