@@ -43,6 +43,10 @@ export * as RuntimeAndFunctionType from "./RuntimeAndFunctionType.js";
 export * as SchemaToValidator from "./SchemaToValidator.js";
 export * as SecretSchema from "./SecretSchema.js";
 export * as Spec from "./Spec.js";
+/**
+ * @stability unstable
+ */
+export * as StreamPagination from "./StreamPagination.js";
 export * as SystemFields from "./SystemFields.js";
 export * as Table from "./Table.js";
 export * as Types from "./Types.js";

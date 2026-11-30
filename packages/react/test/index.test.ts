@@ -1,9 +1,12 @@
 import type { Profile } from "@confect/core";
-import { FunctionSpec, Ref } from "@confect/core";
+import { FunctionSpec, Ref, StreamPagination } from "@confect/core";
+import * as ReactStreamPagination from "@confect/react/StreamPagination";
 import { it } from "@effect/vitest";
 import { renderHook } from "@testing-library/react";
 import { ConvexError } from "convex/values";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import {
@@ -15,7 +18,12 @@ import {
   test,
 } from "@effect/vitest";
 import { vi } from "vitest";
-import type { InvokeReturn, UsePaginatedQueryArgs } from "@confect/react";
+import type {
+  InvokeReturn,
+  PaginatedQueryItem,
+  UsePaginatedQueryArgs,
+} from "@confect/react";
+import * as ConfectReact from "@confect/react";
 import {
   PaginatedQueryResult,
   QueryResult,
@@ -872,4 +880,34 @@ describe("profile error wrappers", () => {
       expect(resolved2).toBe("sent");
     }),
   );
+});
+
+describe("core pagination exports", () => {
+  test("StreamPagination is core's module", () => {
+    expect(ConfectReact.StreamPagination).toBe(StreamPagination);
+  });
+
+  test("the StreamPagination subpath holds core's members", () => {
+    const core = Record.toEntries(StreamPagination);
+    const react = Record.toEntries(ReactStreamPagination);
+    expect(Array.map(react, ([name]) => name)).toEqual(
+      Array.map(core, ([name]) => name),
+    );
+    Array.forEach(react, ([, member], index) =>
+      expect(member).toBe(core[index]?.[1]),
+    );
+  });
+
+  test("PaginatedQueryItem is core's Ref.PaginatedQueryItem", () => {
+    const listNotes = Ref.make(
+      "notes",
+      FunctionSpec.publicPaginatedQuery({
+        name: "list",
+        item: () => Schema.Struct({ text: Schema.String }),
+      }),
+    );
+    expectTypeOf<PaginatedQueryItem<typeof listNotes>>().toEqualTypeOf<
+      Ref.PaginatedQueryItem<typeof listNotes>
+    >();
+  });
 });

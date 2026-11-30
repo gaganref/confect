@@ -238,6 +238,13 @@ export type AnyConfectPublicQuery = Extract<AnyPublicQuery, AnyConfect>;
 
 export type AnyPublicPaginatedQuery = AnyPublicQuery & AnyPaginatedQuery;
 
+/**
+ * The item type for a paginated query: the element type of the `page` field of
+ * the ref's returns.
+ */
+export type PaginatedQueryItem<Query extends AnyPublicPaginatedQuery> =
+  Returns<Query>["page"][number];
+
 export type AnyConfectPublicPaginatedQuery = AnyConfectPublicQuery &
   AnyPublicPaginatedQuery;
 

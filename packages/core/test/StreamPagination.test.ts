@@ -1,6 +1,6 @@
 import { assert, describe, expect, expectTypeOf, test } from "@effect/vitest";
 
-import * as StreamPagination from "@confect/react/StreamPagination";
+import * as StreamPagination from "@confect/core/StreamPagination";
 import * as Array from "effect/Array";
 import * as Rec from "effect/Record";
 
