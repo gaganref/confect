@@ -1,4 +1,4 @@
-import { Ref, StreamPagination } from "@confect/core";
+import { OptimisticLocalStore, Ref, StreamPagination } from "@confect/core";
 import type { PaginatedQueryItem } from "@confect/core/Ref";
 import { getFunctionReference } from "@confect/core/RefInternal";
 import { version as convexVersion } from "convex";
@@ -26,7 +26,6 @@ import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import { useCallback, useMemo, useState } from "react";
 
-import * as OptimisticLocalStore from "./OptimisticLocalStore.js";
 import * as PaginatedQueryResult from "./PaginatedQueryResult.js";
 import * as QueryResult from "./QueryResult.js";
 

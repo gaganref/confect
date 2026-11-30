@@ -33,6 +33,7 @@ export * as Mount from "./Mount.js";
 export * as MountSteps from "./MountSteps.js";
 export * as MiddlewareAttachment from "./MiddlewareAttachment.js";
 export * as MiddlewareSpec from "./MiddlewareSpec.js";
+export * as OptimisticLocalStore from "./OptimisticLocalStore.js";
 export * as PaginationError from "./PaginationError.js";
 export * as PaginationOptions from "./PaginationOptions.js";
 export * as PaginationResult from "./PaginationResult.js";

@@ -1,5 +1,11 @@
 import type { Profile } from "@confect/core";
-import { FunctionSpec, Ref, StreamPagination } from "@confect/core";
+import {
+  FunctionSpec,
+  OptimisticLocalStore,
+  Ref,
+  StreamPagination,
+} from "@confect/core";
+import * as ReactOptimisticLocalStore from "@confect/react/OptimisticLocalStore";
 import * as ReactStreamPagination from "@confect/react/StreamPagination";
 import { it } from "@effect/vitest";
 import { renderHook } from "@testing-library/react";
@@ -880,6 +886,19 @@ describe("profile error wrappers", () => {
       expect(resolved2).toBe("sent");
     }),
   );
+});
+
+describe("core optimistic store exports", () => {
+  test("OptimisticLocalStore is core's module", () => {
+    expect(ConfectReact.OptimisticLocalStore).toBe(OptimisticLocalStore);
+  });
+
+  test("the OptimisticLocalStore subpath holds core's members", () => {
+    expect(Record.toEntries(ReactOptimisticLocalStore)).toEqual(
+      Record.toEntries(OptimisticLocalStore),
+    );
+    expectTypeOf<ReactOptimisticLocalStore.OptimisticLocalStore>().toEqualTypeOf<OptimisticLocalStore.OptimisticLocalStore>();
+  });
 });
 
 describe("core pagination exports", () => {
