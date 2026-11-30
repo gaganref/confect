@@ -6,6 +6,7 @@ import * as Path from "effect/Path";
 import { pipe } from "effect/Function";
 import * as Array from "effect/Array";
 import * as Console from "effect/Console";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Equal from "effect/Equal";
@@ -231,32 +232,44 @@ const logChangedWatcherMessages = Effect.fnUntraced(function* (
   yield* log(dedupeWatcherMessages(messages));
 });
 
-type Preparation = "Skipped" | "Prepared" | "RetryLimitReached";
-
 const logStalePreparation = logWarn(
   "Prepared output may be stale. Save an input to retry.",
 );
 
-const prepareForSync = Effect.fnUntraced(function* (
+const prepareForSync = Effect.fnUntraced(function* <A, R>(
+  command: string,
   watcher: Watcher.Watcher,
   optionalPending: Ref.Ref<HashSet.HashSet<OptionalFile>>,
+  generation: Effect.Effect<A, never, R>,
 ) {
-  const command = yield* ProjectPreparation.readCommand;
-  if (Option.isNone(command)) return "Skipped" satisfies Preparation;
-
   const prepare = Effect.gen(function* () {
     const before = yield* watcher.preparationInputs;
-    yield* ProjectPreparation.execute(command.value);
+    const startedAt = yield* Clock.currentTimeMillis;
+    yield* ProjectPreparation.execute(command);
     const changes = yield* watcher.collectPreparationChanges;
     yield* Ref.update(optionalPending, HashSet.union(changes.optional));
     const after = yield* watcher.preparationInputs;
-    return Equal.equals(before, after);
+    return { before, startedAt, changed: !Equal.equals(before, after) };
   });
 
-  if (yield* prepare) return "Prepared" satisfies Preparation;
-  return (
-    (yield* prepare) ? "Prepared" : "RetryLimitReached"
-  ) satisfies Preparation;
+  const generate = Effect.fnUntraced(function* ({
+    before,
+    startedAt,
+    changed,
+  }: Effect.Success<typeof prepare>) {
+    const snapshot = yield* generation;
+    const stale =
+      changed || (yield* watcher.newSectionInputChanged(before, startedAt));
+    return { snapshot, stale };
+  });
+
+  const first = yield* prepare;
+  if (!first.changed) {
+    const result = yield* generate(first);
+    if (!result.stale) return result;
+  }
+  const retry = yield* prepare;
+  return yield* generate(retry);
 });
 
 const syncLoop = Effect.fnUntraced(function* (
@@ -316,29 +329,19 @@ const syncLoop = Effect.fnUntraced(function* (
       const generates =
         !SyncState.Operation.$is("Validate")(initialOperation) ||
         !HashSet.isEmpty(planned.optional);
-      const prepared = yield* generates
-        ? prepareForSync(watcher, optionalPendingRef).pipe(
+      const command = yield* generates
+        ? ProjectPreparation.readCommand.pipe(
             Effect.mapError((error) =>
               Evaluation.EvaluationError.make({ diagnostic: error.message }),
             ),
             Evaluation.catchAndLog,
           )
-        : Effect.succeedSome<Preparation>("Skipped");
-      if (Option.isNone(prepared)) {
+        : Effect.succeedSome(Option.none<string>());
+      if (Option.isNone(command)) {
         yield* Ref.set(phaseRef, SyncState.Phase.NeedsFullSync());
         return;
       }
-      const ran = prepared.value !== "Skipped";
-      const retryLimitReached = prepared.value === "RetryLimitReached";
-      const optional = ran
-        ? SyncState.forBackend(
-            {
-              ...SyncState.empty,
-              optional: yield* Ref.get(optionalPendingRef),
-            },
-            { declared: yield* isDeclared, component },
-          ).optional
-        : planned.optional;
+      const ran = Option.isSome(command.value);
       const operation = ran ? SyncState.Operation.Generate() : initialOperation;
       yield* Effect.logDebug("Planned development sync").pipe(
         Effect.annotateLogs({
@@ -356,42 +359,31 @@ const syncLoop = Effect.fnUntraced(function* (
       )
         yield* logPending("Dependencies may have changed, reloading…");
 
-      const regenerate = <R>(
-        generation: Effect.Effect<
-          GenerationSnapshot.GenerationSnapshot,
-          Effect.Error<typeof Evaluation.generateSnapshot>,
-          R
-        >,
-      ) =>
-        Effect.gen(function* () {
-          const current = yield* generation.pipe(
-            Effect.tap((snapshot) =>
-              Effect.gen(function* () {
-                const nextFunctionPaths =
-                  GenerationSnapshot.functionPaths(snapshot);
-                const previous = yield* Ref.get(functionPathsRef);
-                yield* logFunctionPathDiff(previous, nextFunctionPaths);
-                yield* Ref.set(functionPathsRef, nextFunctionPaths);
-              }),
-            ),
-            Evaluation.catchAndLog,
+      const reconcile = Effect.fnUntraced(function* (
+        current: Option.Option<GenerationSnapshot.GenerationSnapshot>,
+      ) {
+        if (Option.isNone(current)) {
+          return SyncState.Outcome.GenerationFailed();
+        }
+        const nextFunctionPaths = GenerationSnapshot.functionPaths(
+          current.value,
+        );
+        const previous = yield* Ref.get(functionPathsRef);
+        yield* logFunctionPathDiff(previous, nextFunctionPaths);
+        yield* Ref.set(functionPathsRef, nextFunctionPaths);
+        const refreshed = yield* watcher.refresh.pipe(Effect.result);
+        if (Result.isFailure(refreshed)) {
+          yield* Console.error(
+            `Dependency watcher could not ${refreshed.failure.operation}: ${globalThis.String(refreshed.failure.cause)}`,
           );
-          if (Option.isNone(current)) {
-            return SyncState.Outcome.GenerationFailed();
-          }
-          const refreshed = yield* watcher.refresh.pipe(Effect.result);
-          if (Result.isFailure(refreshed)) {
-            yield* Console.error(
-              `Dependency watcher could not ${refreshed.failure.operation}: ${globalThis.String(refreshed.failure.cause)}`,
-            );
-            return SyncState.Outcome.ReconciliationFailed();
-          }
-          if (!Watcher.isRefreshSuccessful(refreshed.success)) {
-            yield* logMessages;
-            return SyncState.Outcome.ReconciliationFailed();
-          }
-          return SyncState.Outcome.Succeeded({ snapshot: current.value });
-        });
+          return SyncState.Outcome.ReconciliationFailed();
+        }
+        if (!Watcher.isRefreshSuccessful(refreshed.success)) {
+          yield* logMessages;
+          return SyncState.Outcome.ReconciliationFailed();
+        }
+        return SyncState.Outcome.Succeeded({ snapshot: current.value });
+      });
       const preserved = <R>(
         generation: Effect.Effect<
           GenerationSnapshot.GenerationSnapshot,
@@ -430,15 +422,45 @@ const syncLoop = Effect.fnUntraced(function* (
           }
           return SyncState.Outcome.Succeeded({ snapshot });
         });
-      const outcome = yield* SyncState.Operation.$match(operation, {
-        Generate: () => Evaluation.generateSnapshot.pipe(preserved, regenerate),
-        Validate: ({ paths, snapshot }) => validate(paths, snapshot),
-        Update: ({ snapshot, declarations, paths }) =>
-          Evaluation.updateDeclarations(snapshot, declarations, paths).pipe(
-            preserved,
-            regenerate,
-          ),
-      });
+      const generation = Evaluation.generateSnapshot.pipe(
+        preserved,
+        Evaluation.catchAndLog,
+      );
+      const prepared = Option.isSome(command.value)
+        ? yield* prepareForSync(
+            command.value.value,
+            watcher,
+            optionalPendingRef,
+            generation,
+          ).pipe(
+            Effect.mapError((error) =>
+              Evaluation.EvaluationError.make({ diagnostic: error.message }),
+            ),
+            Evaluation.catchAndLog,
+          )
+        : undefined;
+      if (prepared !== undefined && Option.isNone(prepared)) {
+        yield* Ref.set(phaseRef, SyncState.Phase.NeedsFullSync());
+        return;
+      }
+      const outcome =
+        prepared !== undefined
+          ? yield* reconcile(prepared.value.snapshot)
+          : yield* SyncState.Operation.$match(operation, {
+              Generate: () => generation.pipe(Effect.flatMap(reconcile)),
+              Validate: ({ paths, snapshot }) => validate(paths, snapshot),
+              Update: ({ snapshot, declarations, paths }) =>
+                Evaluation.updateDeclarations(
+                  snapshot,
+                  declarations,
+                  paths,
+                ).pipe(
+                  preserved,
+                  Evaluation.catchAndLog,
+                  Effect.flatMap(reconcile),
+                ),
+            });
+      const retryLimitReached = prepared?.value.stale ?? false;
       yield* Ref.set(
         phaseRef,
         retryLimitReached
@@ -453,6 +475,15 @@ const syncLoop = Effect.fnUntraced(function* (
         return;
       }
 
+      const optional = ran
+        ? SyncState.forBackend(
+            {
+              ...SyncState.empty,
+              optional: yield* Ref.get(optionalPendingRef),
+            },
+            { declared: yield* isDeclared, component },
+          ).optional
+        : planned.optional;
       const dirtyOptionalFiles = [
         ...(HashSet.has(optional, "Http")
           ? [syncOptionalFile(generateHttp, "http.ts")]

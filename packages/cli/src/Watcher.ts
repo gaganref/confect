@@ -190,6 +190,7 @@ export const make = Effect.fnUntraced(function* () {
     ),
     refresh: refresh(state),
     preparationInputs: preparationInputs(state.observation, digest),
+    newSectionInputChanged,
     // Fold source changes observed after preparation into the full generation
     // about to read them. Reconcile the entry points before taking that work.
     collectPreparationChanges: restart.pipe(
@@ -233,34 +234,33 @@ export const make = Effect.fnUntraced(function* () {
 
 export type Watcher = Effect.Success<ReturnType<typeof make>>;
 
-const preparationInputs = Effect.fnUntraced(function* (
-  observation: State["observation"],
-  digest: Digest.Digest["Service"],
-) {
+const resolveConfectDirectory = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const directory = yield* ConfectDirectory.get;
+  return yield* fs
+    .realPath(directory)
+    .pipe(Effect.orElseSucceed(() => directory));
+});
+
+const sectionInputPaths = Effect.fnUntraced(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const confectDirectory = yield* ConfectDirectory.get;
-  const realConfectDirectory = yield* fs
-    .realPath(confectDirectory)
-    .pipe(Effect.orElseSucceed(() => confectDirectory));
-  const generatedPrefix =
-    path.join(realConfectDirectory, "_generated") + path.sep;
-  const states = yield* Ref.get(observation);
   const sections = yield* SectionFiles.inputs.pipe(
     Effect.orElseSucceed(() => []),
   );
   const sectionPaths = yield* Effect.forEach(
     sections,
     (file) =>
-      fs.realPath(path.resolve(realConfectDirectory, file)).pipe(
+      fs.realPath(path.resolve(directory, file)).pipe(
         Effect.option,
         Effect.map(
           Option.filter((resolved) => {
-            const relative = path.relative(realConfectDirectory, resolved);
+            const relative = path.relative(directory, resolved);
             return (
               relative !== "" &&
               relative !== ".." &&
               !String.startsWith(`..${path.sep}`)(relative) &&
+              !String.startsWith(`_generated${path.sep}`)(relative) &&
               !path.isAbsolute(relative)
             );
           }),
@@ -268,7 +268,42 @@ const preparationInputs = Effect.fnUntraced(function* (
       ),
     { concurrency: 8 },
   );
-  const files = new Set(Array.getSomes(sectionPaths));
+  return Array.getSomes(sectionPaths);
+});
+
+const newSectionInputChanged = Effect.fnUntraced(function* (
+  before: HashMap.HashMap<string, string>,
+  startedAt: number,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const directory = yield* resolveConfectDirectory;
+  const sectionPaths = yield* sectionInputPaths(directory);
+  // FAT modification times have two-second resolution.
+  const earliest = Math.floor(startedAt / 2000) * 2000;
+  const changed = yield* Effect.findFirst(sectionPaths, (file) =>
+    HashMap.has(before, file)
+      ? Effect.succeed(false)
+      : fs.stat(file).pipe(
+          Effect.map(({ mtime }) =>
+            Option.exists(mtime, (time) => time.getTime() >= earliest),
+          ),
+          Effect.orElseSucceed(() => false),
+        ),
+  );
+  return Option.isSome(changed);
+});
+
+const preparationInputs = Effect.fnUntraced(function* (
+  observation: State["observation"],
+  digest: Digest.Digest["Service"],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directory = yield* resolveConfectDirectory;
+  const generatedPrefix = path.join(directory, "_generated") + path.sep;
+  const states = yield* Ref.get(observation);
+  const sectionPaths = yield* sectionInputPaths(directory);
+  const files = new Set(sectionPaths);
   for (const build of HashMap.values(states)) {
     for (const file of HashMap.keys(WatchBuild.fingerprints(build)))
       files.add(file);
