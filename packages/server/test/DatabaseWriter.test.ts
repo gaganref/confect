@@ -1,5 +1,12 @@
-import type { PatchValue } from "@confect/server/DatabaseWriter";
+import type * as DataModel from "@confect/server/DataModel";
+import * as DatabaseSchema from "@confect/server/DatabaseSchema";
+import type {
+  DatabaseWriterTableAccessor,
+  PatchValue,
+} from "@confect/server/DatabaseWriter";
+import * as Table from "@confect/server/Table";
 import { expectTypeOf, it } from "@effect/vitest";
+import * as Schema from "effect/Schema";
 
 it("omits system fields from full document patch values", () => {
   type Doc = {
@@ -40,4 +47,49 @@ it("preserves union members when omitting system fields", () => {
     | { kind?: "text"; text?: string }
     | { kind?: "image"; url?: string; caption?: string | undefined }
   >();
+});
+
+it("types encoded writes by the table's encoded document", () => {
+  const notes = Table.make(() =>
+    Schema.Struct({
+      amount: Schema.FiniteFromString,
+      tag: Schema.optionalKey(Schema.String),
+    }),
+  )("notes");
+  const schema = DatabaseSchema.make({ notes });
+  type Accessor = DatabaseWriterTableAccessor<
+    DataModel.FromSchema<typeof schema>,
+    "notes"
+  >;
+  type Id = Parameters<Accessor["replaceEncoded"]>[0];
+
+  expectTypeOf<Parameters<Accessor["insertEncoded"]>[0]>().toEqualTypeOf<
+    Omit<
+      DataModel.EncodedDocumentByName<
+        DataModel.FromSchema<typeof schema>,
+        "notes"
+      >,
+      "_id" | "_creationTime"
+    >
+  >();
+
+  const tenantRow = { amount: "001.00", tenant: "t1" };
+  const write = (accessor: Accessor, id: Id) => [
+    accessor.insertEncoded({ amount: "001.00", tag: "draft" }),
+    accessor.insertEncoded(tenantRow),
+    accessor.replaceEncoded(id, tenantRow),
+    accessor.replaceEncoded(id, { _id: id, amount: "1" }),
+    // @ts-expect-error A decoded document is not an encoded one.
+    accessor.insertEncoded({ amount: 1 }),
+    // @ts-expect-error A decoded document is not an encoded one.
+    accessor.replaceEncoded(id, { amount: 1 }),
+    // @ts-expect-error The encoded document is not a decoded one.
+    accessor.replace(id, { amount: "1" }),
+    accessor.insertEncoded({
+      ...tenantRow,
+      // @ts-expect-error A literal's extra column needs a declared row type.
+      region: "eu",
+    }),
+  ];
+  expectTypeOf(write).toBeFunction();
 });

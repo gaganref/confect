@@ -58,6 +58,20 @@ writer.table("notes").replace(noteId, {
 });
 ```
 
+### Encoded writes
+
+`insertEncoded` and `replaceEncoded` write a document that is already encoded, exactly as given. They are for a caller that has already encoded and checked the row. Nothing is decoded or encoded, so the table's codecs and checks do not run and neither call fails with `DocumentEncodeError`. Convex still validates the document against the table's validator and refuses it with the same error as any other write, and a [write hook](#write-hooks) still runs.
+
+```ts
+writer.table("notes").insertEncoded({ text: "Encoded text" });
+
+writer.table("notes").replaceEncoded(noteId, { text: "Replaced encoded text" });
+```
+
+The argument is typed as the table's encoded document, so a decoded value whose encoding differs, such as a `Date` stored as a number, does not typecheck. `replaceEncoded` also accepts the document's own `_id` and `_creationTime`.
+
+`insert` and `replace` encode through the table schema, which removes any column it does not declare. An encoded write keeps such a column, so it can store one that the Convex validator declares beyond the Confect schema. Pass the row as a value of a declared type, because an object literal with an extra key fails TypeScript's excess property check.
+
 ### Delete
 
 Delete the document with the given ID.
@@ -70,8 +84,9 @@ writer.table("notes").delete(noteId);
 
 `DatabaseWriter.make(schema, ctx.db, hook)` and `DatabaseWriter.layer(schema,
 ctx.db, hook)` accept an optional hook. It runs after each successful insert,
-patch, replace or delete, before that operation returns. Patch and replace emit
-`operation: "update"`. Events carry `tableName`, decoded `oldDoc` and `newDoc`,
+patch, replace, encoded write or delete, before that operation returns. Patch,
+replace and `replaceEncoded` emit `operation: "update"`, and `insertEncoded`
+emits `operation: "insert"`. Events carry `tableName`, decoded `oldDoc` and `newDoc`,
 including system fields. Insert has `oldDoc: null`; delete has `newDoc: null`.
 Narrow `tableName` to get that table's document type.
 

@@ -11,6 +11,7 @@ import { RegisteredNodeFunction } from "@confect/server/node";
 import { convexTest, type TestConvex } from "convex-test";
 import {
   defineSchema,
+  defineTable,
   internalMutationGeneric,
   internalQueryGeneric,
   makeFunctionReference,
@@ -43,6 +44,7 @@ import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
 import { vi } from "vitest";
 import * as DatabaseReader_ from "@confect/server/DatabaseReader";
+import type * as Document from "@confect/server/Document";
 import * as DocumentIds from "@confect/server/DocumentIds";
 import * as DatabaseWriter_ from "@confect/server/DatabaseWriter";
 import * as DatabaseSchema from "@confect/server/DatabaseSchema";
@@ -2496,6 +2498,210 @@ it.effect(
         );
       }).pipe(Effect.provideContext(services12));
     }),
+);
+
+// The deployment's `notes` validator requires a `tenant` column that no
+// Confect table below declares, as a host adds a column to the validator alone.
+const tenantLayer = TestConfect.layerWithConvexSchema(
+  defineSchema({
+    ...convexSchema.tables,
+    notes: defineTable(
+      v.object({
+        tenant: v.string(),
+        text: v.string(),
+        tag: v.optional(v.string()),
+      }),
+    ),
+  }),
+);
+
+it.layer(tenantLayer, { buildPerTest: true })(
+  "DatabaseWriter encoded writes",
+  (test) => {
+    const CheckedNote = Schema.Struct({
+      text: Schema.FiniteFromString,
+      tag: Schema.optionalKey(Schema.String),
+    }).check(Schema.makeFilter(({ text }) => text !== 2 || "text is 2"));
+    const UnionNote = Schema.Union([
+      Schema.Struct({
+        tag: Schema.Literal("number"),
+        text: Schema.FiniteFromString,
+      }),
+      Schema.Struct({ tag: Schema.Literal("string"), text: Schema.String }),
+    ]);
+    const shapes = [
+      {
+        shape: "checked struct",
+        fields: CheckedNote,
+        decoded: { text: 3, tag: "final" },
+        encoded: { text: "003.00", tag: "final" },
+        decodedAfter: { text: 3, tag: "final" },
+      },
+      {
+        shape: "union",
+        fields: UnionNote,
+        decoded: { tag: "number", text: 3 },
+        encoded: { tag: "number", text: "003.00" },
+        decodedAfter: { tag: "number", text: 3 },
+      },
+    ] as const;
+    const stored = { tenant: "t1", text: "001.00", tag: "number" };
+    const missingTenant =
+      "Validator error: Missing required field `tenant` in object";
+    const withoutSystemFields = (document: unknown) => {
+      if (document === null) return null;
+      const { _id, _creationTime, ...fields } = document as Record<
+        string,
+        unknown
+      >;
+      return fields;
+    };
+
+    type Writer = DatabaseWriter_.DatabaseWriterTableAccessor<
+      any,
+      any,
+      any,
+      any
+    >;
+
+    // Stores `stored` raw, then writes through a Confect writer for `fields`
+    // whose hook records each change, as an aggregate's tracker would. Returns
+    // the write's defect message, the row as Convex holds it, and the changes
+    // the hook saw.
+    const writeNote = (
+      fields: Schema.Codec<any, any>,
+      write: (
+        writer: Writer,
+        id: any,
+      ) => Effect.Effect<unknown, Document.DocumentEncodeError>,
+    ) =>
+      Effect.gen(function* () {
+        const c = yield* TestConfect.TestConfect;
+        return yield* c.run(
+          Effect.gen(function* () {
+            const ctx = yield* MutationCtx;
+            const id = yield* Effect.promise(() =>
+              ctx.db.insert("notes", stored as never),
+            );
+            const changes: Array<unknown> = [];
+            const writer = DatabaseWriter_.make(
+              DatabaseSchema.make({ notes: Table.make(() => fields)("notes") }),
+              ctx.db as never,
+              ({ operation, oldDoc, newDoc }) =>
+                Effect.sync(() => {
+                  changes.push({
+                    operation,
+                    oldDoc: withoutSystemFields(oldDoc),
+                    newDoc: withoutSystemFields(newDoc),
+                  });
+                }),
+            ).table("notes") as Writer;
+            const exit = yield* Effect.exit(write(writer, id));
+            // An insert answers the ID it wrote; a replace answers nothing.
+            const written =
+              Exit.isSuccess(exit) && exit.value !== undefined
+                ? exit.value
+                : id;
+            const row = yield* Effect.promise(() =>
+              ctx.db.get(written as never),
+            );
+            return {
+              defect: Exit.isFailure(exit)
+                ? pipe(
+                    (Cause.squash(exit.cause) as Error).message,
+                    Str.replaceAll(id, "<id>"),
+                  )
+                : null,
+              stored: withoutSystemFields(row),
+              changes,
+            };
+          }),
+          Schema.Any,
+        );
+      });
+
+    test.effect.each(shapes)(
+      "replace drops a validator-only column and replaceEncoded keeps it for the write hook, for a $shape",
+      ({ fields, decoded, encoded, decodedAfter }) =>
+        Effect.gen(function* () {
+          const replaced = yield* writeNote(fields, (writer, id) =>
+            writer.replace(id, decoded),
+          );
+          expect(replaced.defect).toBe(missingTenant);
+          expect(replaced).toMatchObject({ stored, changes: [] });
+
+          const replacedEncoded = yield* writeNote(fields, (writer, id) =>
+            writer.replaceEncoded(id, { ...encoded, tenant: "t1" }),
+          );
+          expect(replacedEncoded).toStrictEqual({
+            defect: null,
+            stored: { ...encoded, tenant: "t1" },
+            changes: [
+              {
+                operation: "update",
+                oldDoc: { text: 1, tag: "number" },
+                newDoc: decodedAfter,
+              },
+            ],
+          });
+        }),
+    );
+
+    test.effect.each(shapes)(
+      "insert drops a validator-only column and insertEncoded keeps it for the write hook, for a $shape",
+      ({ fields, decoded, encoded, decodedAfter }) =>
+        Effect.gen(function* () {
+          const inserted = yield* writeNote(fields, (writer) =>
+            writer.insert(decoded),
+          );
+          expect(inserted.defect).toBe(missingTenant);
+          expect(inserted.changes).toStrictEqual([]);
+
+          const insertedEncoded = yield* writeNote(fields, (writer) =>
+            writer.insertEncoded({ ...encoded, tenant: "t1" }),
+          );
+          expect(insertedEncoded).toStrictEqual({
+            defect: null,
+            stored: { ...encoded, tenant: "t1" },
+            changes: [
+              { operation: "insert", oldDoc: null, newDoc: decodedAfter },
+            ],
+          });
+        }),
+    );
+
+    test.effect(
+      "encoded writes are refused by the validator as replace and insert are",
+      () =>
+        Effect.gen(function* () {
+          const refusedReplace = yield* writeNote(CheckedNote, (writer, id) =>
+            writer.replace(id, { text: 3 }),
+          );
+          const refusedReplaceEncoded = yield* writeNote(
+            CheckedNote,
+            (writer, id) => writer.replaceEncoded(id, { text: "3" }),
+          );
+          expect(refusedReplaceEncoded).toStrictEqual(refusedReplace);
+          expect(refusedReplace).toMatchObject({ stored, changes: [] });
+
+          const refusedInsert = yield* writeNote(CheckedNote, (writer) =>
+            writer.insert({ text: 3 }),
+          );
+          const refusedInsertEncoded = yield* writeNote(CheckedNote, (writer) =>
+            writer.insertEncoded({ text: "3" }),
+          );
+          expect(refusedInsertEncoded).toStrictEqual(refusedInsert);
+
+          const wrongType = yield* writeNote(CheckedNote, (writer, id) =>
+            writer.replaceEncoded(id, { text: 3, tenant: "t1" }),
+          );
+          expect(wrongType.defect).toBe(
+            "Validator error: Expected `string`, got `3`",
+          );
+          expect(wrongType).toMatchObject({ stored, changes: [] });
+        }),
+    );
+  },
 );
 
 it.effect.each([

@@ -72,6 +72,15 @@ export type DocumentByName<
   TableName extends TableNames<DataModel_>,
 > = DocumentWithName<DataModel_, TableName>;
 
+/**
+ * A table's document as Convex stores it: its schema's `Encoded` type with
+ * system fields.
+ */
+export type EncodedDocumentByName<
+  DataModel_ extends AnyWithProps,
+  TableName extends TableNames<DataModel_>,
+> = TableInfoWithName_<DataModel_, TableName>["encodedDocument"];
+
 export type Id<
   DataModel_ extends AnyWithProps,
   TableName extends TableNames<DataModel_>,

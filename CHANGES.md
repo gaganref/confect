@@ -1783,6 +1783,22 @@ before encoding, and a key under an index signature has no field codec.
 Changeset: `patch-encoded-delta.md`.
 Upstream: planned; no proposal submitted.
 
+### Write an encoded document as given
+
+`insertEncoded` and `replaceEncoded` write a document that is already in the
+form Convex stores, with no decode and no encode, for a caller that has already
+encoded and checked the row. `insert` and `replace` encode through the table's
+schema, which removes a column the Convex validator declares beyond it, so a
+host that adds such a column to the validator alone cannot write the row whole
+through them. The encoded entries keep the rest of a Confect write: Convex
+validates the document and refuses it with the same error, and a write hook sees
+an insert or an update with decoded documents. They take the table's encoded
+document type, so a decoded value does not typecheck without a cast. Frame's
+pooled tenancy writer needs them (englever/frame#2663).
+
+Changeset: `database-writer-encoded-writes.md` (minor).
+Upstream: unrecorded.
+
 ## React pagination
 
 ### Keep a page while its replacement fails
