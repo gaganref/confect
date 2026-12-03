@@ -63,24 +63,22 @@ it("types encoded writes by the table's encoded document", () => {
   >;
   type Id = Parameters<Accessor["replaceEncoded"]>[0];
 
-  expectTypeOf<Parameters<Accessor["insertEncoded"]>[0]>().toEqualTypeOf<
-    Omit<
-      DataModel.EncodedDocumentByName<
-        DataModel.FromSchema<typeof schema>,
-        "notes"
-      >,
-      "_id" | "_creationTime"
-    >
-  >();
+  type Stored = DataModel.EncodedDocumentByName<
+    DataModel.FromSchema<typeof schema>,
+    "notes"
+  >;
 
   const tenantRow = { amount: "001.00", tenant: "t1" };
-  const write = (accessor: Accessor, id: Id) => [
+  const write = (accessor: Accessor, id: Id, stored: Stored) => [
     accessor.insertEncoded({ amount: "001.00", tag: "draft" }),
     accessor.insertEncoded(tenantRow),
     accessor.replaceEncoded(id, tenantRow),
     accessor.replaceEncoded(id, { _id: id, amount: "1" }),
     // @ts-expect-error A decoded document is not an encoded one.
     accessor.insertEncoded({ amount: 1 }),
+    // @ts-expect-error A stored row's system fields are not an insert's.
+    accessor.insertEncoded(stored),
+    accessor.replaceEncoded(id, stored),
     // @ts-expect-error A decoded document is not an encoded one.
     accessor.replaceEncoded(id, { amount: 1 }),
     // @ts-expect-error The encoded document is not a decoded one.

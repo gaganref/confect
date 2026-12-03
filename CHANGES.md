@@ -1783,20 +1783,24 @@ before encoding, and a key under an index signature has no field codec.
 Changeset: `patch-encoded-delta.md`.
 Upstream: planned; no proposal submitted.
 
-### Write an encoded document as given
+### Write an encoded document unchanged
 
-`insertEncoded` and `replaceEncoded` write a document that is already in the
-form Convex stores, with no decode and no encode, for a caller that has already
-encoded and checked the row. `insert` and `replace` encode through the table's
-schema, which removes a column the Convex validator declares beyond it, so a
-host that adds such a column to the validator alone cannot write the row whole
-through them. The encoded entries keep the rest of a Confect write: Convex
-validates the document and refuses it with the same error, and a write hook sees
-an insert or an update with decoded documents. They take the table's encoded
-document type, so a decoded value does not typecheck without a cast. Frame's
-pooled tenancy writer needs them (englever/frame#2663).
+`insertEncoded` and `replaceEncoded` hand Convex a document that is already in
+the form Convex stores, unchanged and under Convex's own storage rules, for a
+caller that has already encoded and checked the row. `insert` and `replace`
+encode through the table's schema, which removes a column the Convex validator
+declares beyond it, so a host that adds validator-only columns cannot write the
+row whole through them. The write itself neither decodes nor encodes, so it has
+no `DocumentEncodeError`. Convex validates the document and refuses it with the
+same error, and a write hook sees an insert or an update with decoded documents.
+An attached hook decodes the old and new documents, which runs the table's
+codecs and checks and can fail. The argument is the table's encoded document
+type, which refuses a decoded value only where the two types differ, and
+`insertEncoded` refuses system fields. Both are required members of
+`DatabaseWriterTableAccessor`, so a hand-written accessor or wrapper must add
+them, and the changeset is major.
 
-Changeset: `database-writer-encoded-writes.md` (minor).
+Changeset: `database-writer-encoded-writes.md` (major).
 Upstream: unrecorded.
 
 ## React pagination

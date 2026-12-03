@@ -60,7 +60,9 @@ writer.table("notes").replace(noteId, {
 
 ### Encoded writes
 
-`insertEncoded` and `replaceEncoded` write a document that is already encoded, exactly as given. They are for a caller that has already encoded and checked the row. Nothing is decoded or encoded, so the table's codecs and checks do not run and neither call fails with `DocumentEncodeError`. Convex still validates the document against the table's validator and refuses it with the same error as any other write, and a [write hook](#write-hooks) still runs.
+`insertEncoded` and `replaceEncoded` write a document that is already encoded. They are for a caller that has already encoded and checked the row. The document goes to Convex unchanged, under Convex's own storage rules: a field set to `undefined` is dropped and `writer.vars.commitTs` is resolved, as for any write. The write itself neither decodes nor encodes, so the table's codecs and checks do not run and neither call fails with `DocumentEncodeError`. Convex still validates the document against the table's validator and refuses it with the same error as any other write.
+
+A [write hook](#write-hooks) still runs. To give it decoded documents, the writer decodes the new document after `insertEncoded`, and the old and new documents around `replaceEncoded`. That decode runs the table's codecs and checks, so with a hook attached a document that does not decode, such as a stored row that fails a newer check, ends the mutation with a `DocumentDecodeError` defect.
 
 ```ts
 writer.table("notes").insertEncoded({ text: "Encoded text" });
@@ -68,7 +70,7 @@ writer.table("notes").insertEncoded({ text: "Encoded text" });
 writer.table("notes").replaceEncoded(noteId, { text: "Replaced encoded text" });
 ```
 
-The argument is typed as the table's encoded document, so a decoded value whose encoding differs, such as a `Date` stored as a number, does not typecheck. `replaceEncoded` also accepts the document's own `_id` and `_creationTime`.
+The argument is typed as the table's encoded document. A decoded value fails to typecheck only where its type differs from the encoded one, such as a `Date` stored as a number. A codec whose two sides share a type, such as `Schema.StringFromBase64`, accepts a decoded value without a cast and stores it as given. `insertEncoded` refuses `_id` and `_creationTime`, so a stored row cannot be inserted again as it is. `replaceEncoded` accepts the document's own `_id` and `_creationTime`.
 
 `insert` and `replace` encode through the table schema, which removes any column it does not declare. An encoded write keeps such a column, so it can store one that the Convex validator declares beyond the Confect schema. Pass the row as a value of a declared type, because an object literal with an extra key fails TypeScript's excess property check.
 

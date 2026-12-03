@@ -36,6 +36,16 @@ export type PatchValue<Doc> = {
 };
 
 /**
+ * The argument accepted by `insertEncoded`: an encoded document without system
+ * fields. A stored row still carries `_id`, which Convex refuses on an insert.
+ */
+export type EncodedInsertValue<Encoded> =
+  Document.WithoutSystemFields<Encoded> & {
+    readonly _id?: never;
+    readonly _creationTime?: never;
+  };
+
+/**
  * The argument accepted by `replaceEncoded`: an encoded document whose system
  * fields are optional. Convex refuses one that differs from the stored
  * document's.
@@ -71,17 +81,20 @@ export interface DatabaseWriterTableAccessor<
     value: Document.WithoutSystemFields<Doc>,
   ) => Effect.Effect<void, Document.DocumentEncodeError>;
   /**
-   * Inserts a document that is already encoded, exactly as given, for a caller
-   * that has encoded and checked it. Nothing is decoded or encoded, so there is
-   * no `DocumentEncodeError`; Convex validates the document, and a write hook
-   * still runs.
+   * Inserts a document that is already encoded, for a caller that has encoded
+   * and checked it. The document reaches Convex unchanged, under Convex's own
+   * storage rules. The write itself neither decodes nor encodes, so there is no
+   * `DocumentEncodeError`, and Convex validates the document. A write hook
+   * still runs, and the writer decodes the new document for it, which dies when
+   * the document does not decode.
    */
   readonly insertEncoded: (
-    document: Document.WithoutSystemFields<Encoded>,
+    document: EncodedInsertValue<Encoded>,
   ) => Effect.Effect<DataModel.Id<DataModel_, TableName>>;
   /**
-   * Replaces a document with one that is already encoded, exactly as given, for
-   * a caller that has encoded and checked it. See `insertEncoded`.
+   * Replaces a document with one that is already encoded, for a caller that has
+   * encoded and checked it. See `insertEncoded`. With a write hook, the writer
+   * decodes both the old and the new document for it.
    */
   readonly replaceEncoded: (
     id: DataModel.Id<DataModel_, TableName>,
@@ -214,7 +227,7 @@ export const make = <DatabaseSchema_ extends DatabaseSchema.AnyWithProps>(
     });
 
     const insertEncoded = Effect.fn("DatabaseWriter.insertEncoded")(function* (
-      document: Document.WithoutSystemFields<
+      document: EncodedInsertValue<
         EncodedDocumentByName<DataModel_, TableName>
       >,
     ) {

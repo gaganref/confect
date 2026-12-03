@@ -2701,6 +2701,26 @@ it.layer(tenantLayer, { buildPerTest: true })(
           expect(wrongType).toMatchObject({ stored, changes: [] });
         }),
     );
+
+    test.effect(
+      "a hooked replaceEncoded decodes the old document, which can fail",
+      () =>
+        Effect.gen(function* () {
+          const result = yield* writeNote(
+            CheckedNote.check(
+              Schema.makeFilter(({ text }) => text !== 1 || "text is 1"),
+            ),
+            (writer, id) =>
+              writer.replaceEncoded(id, { text: "3", tenant: "t1" }),
+          );
+          expect(result).toStrictEqual({
+            defect:
+              "Document with ID '<id>' in table 'notes' could not be decoded:\n\ntext is 1",
+            stored,
+            changes: [],
+          });
+        }),
+    );
   },
 );
 
