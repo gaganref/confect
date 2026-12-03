@@ -9,6 +9,7 @@
 // the import site is symmetric with how `setup.ts` resolves the
 // `@confect/cli` binary by filesystem path for the same reason.
 import { TestConfect as TestConfect_ } from "../../../test/src";
+import type { GenericSchema, SchemaDefinition } from "convex/server";
 
 import convexSchema from "./fixtures/confect/_generated/convexSchema";
 import confectSchema from "./fixtures/confect/_generated/schema";
@@ -46,3 +47,11 @@ export const layerWith = (options: TestConfect_.LayerOptions) =>
   });
 
 export const layer = layerWith({});
+
+/**
+ * The layer over another deployment schema for the same Confect schema, such as
+ * one whose validator declares a column the Confect schema does not.
+ */
+export const layerWithConvexSchema = (
+  convexSchema_: SchemaDefinition<GenericSchema, true>,
+) => TestConfect_.layer(confectSchema, convexSchema_, modules, { sources });

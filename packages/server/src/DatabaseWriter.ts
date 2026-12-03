@@ -15,7 +15,10 @@ import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as DatabaseSchema from "./DatabaseSchema.js";
 import type * as DataModel from "./DataModel.js";
-import type { DocumentByName as DocumentByName_ } from "./DataModel.js";
+import type {
+  DocumentByName as DocumentByName_,
+  EncodedDocumentByName,
+} from "./DataModel.js";
 import * as Document from "./Document.js";
 import * as DocumentPatch from "./internal/DocumentPatch.js";
 import * as QueryInitializer from "./QueryInitializer.js";
@@ -32,10 +35,31 @@ export type PatchValue<Doc> = {
   ]?: undefined extends Doc[K] ? Doc[K] | undefined : Doc[K];
 };
 
+/**
+ * The argument accepted by `insertEncoded`: an encoded document without system
+ * fields. A stored row still carries `_id`, which Convex refuses on an insert.
+ */
+export type EncodedInsertValue<Encoded> =
+  Document.WithoutSystemFields<Encoded> & {
+    readonly _id?: never;
+    readonly _creationTime?: never;
+  };
+
+/**
+ * The argument accepted by `replaceEncoded`: an encoded document whose system
+ * fields are optional. Convex refuses one that differs from the stored
+ * document's.
+ */
+export type EncodedReplaceValue<Encoded> = Encoded extends unknown
+  ? Document.WithoutSystemFields<Encoded> &
+      Partial<Pick<Encoded, Extract<keyof Encoded, "_id" | "_creationTime">>>
+  : never;
+
 export interface DatabaseWriterTableAccessor<
   DataModel_ extends DataModel.AnyWithProps,
   TableName extends DataModel.TableNames<DataModel_>,
   Doc = DocumentByName_<DataModel_, TableName>,
+  Encoded = EncodedDocumentByName<DataModel_, TableName>,
 > {
   readonly insert: (
     document: Document.WithoutSystemFields<Doc>,
@@ -56,6 +80,26 @@ export interface DatabaseWriterTableAccessor<
     id: DataModel.Id<DataModel_, TableName>,
     value: Document.WithoutSystemFields<Doc>,
   ) => Effect.Effect<void, Document.DocumentEncodeError>;
+  /**
+   * Inserts a document that is already encoded, for a caller that has encoded
+   * and checked it. The document reaches Convex unchanged, under Convex's own
+   * storage rules. The write itself neither decodes nor encodes, so there is no
+   * `DocumentEncodeError`, and Convex validates the document. A write hook
+   * still runs, and the writer decodes the new document for it, which dies when
+   * the document does not decode.
+   */
+  readonly insertEncoded: (
+    document: EncodedInsertValue<Encoded>,
+  ) => Effect.Effect<DataModel.Id<DataModel_, TableName>>;
+  /**
+   * Replaces a document with one that is already encoded, for a caller that has
+   * encoded and checked it. See `insertEncoded`. With a write hook, the writer
+   * decodes both the old and the new document for it.
+   */
+  readonly replaceEncoded: (
+    id: DataModel.Id<DataModel_, TableName>,
+    value: EncodedReplaceValue<Encoded>,
+  ) => Effect.Effect<void>;
   readonly delete: (
     id: DataModel.Id<DataModel_, TableName>,
   ) => Effect.Effect<void>;
@@ -179,6 +223,24 @@ export const make = <DatabaseSchema_ extends DatabaseSchema.AnyWithProps>(
 
       // The database supplies the ID in this table's execution scope. Its
       // scope brand is erased at the Convex syscall boundary.
+      return id as unknown as DataModel.Id<DataModel_, TableName>;
+    });
+
+    const insertEncoded = Effect.fn("DatabaseWriter.insertEncoded")(function* (
+      document: EncodedInsertValue<
+        EncodedDocumentByName<DataModel_, TableName>
+      >,
+    ) {
+      const id = yield* Effect.promise(() =>
+        convexDatabaseWriter.insert(
+          tableName,
+          // Both types derive from the table, but not relatably in generics.
+          document as unknown as WithoutSystemFields<
+            DocumentByName<DataModel.ToConvex<DataModel_>, TableName>
+          >,
+        ),
+      );
+
       return id as unknown as DataModel.Id<DataModel_, TableName>;
     });
 
@@ -308,12 +370,40 @@ export const make = <DatabaseSchema_ extends DatabaseSchema.AnyWithProps>(
       );
     });
 
+    const replaceEncoded = Effect.fn("DatabaseWriter.replaceEncoded")(
+      function* (
+        id: DataModel.Id<DataModel_, TableName>,
+        value: EncodedReplaceValue<
+          EncodedDocumentByName<DataModel_, TableName>
+        >,
+      ) {
+        yield* Effect.promise(() =>
+          convexDatabaseWriter.replace(
+            id as unknown as GenericId<TableName>,
+            value as unknown as Expand<
+              BetterOmit<
+                DocumentByName<DataModel.ToConvex<DataModel_>, TableName>,
+                "_creationTime" | "_id"
+              >
+            >,
+          ),
+        );
+      },
+    );
+
     const delete_ = (id: DataModel.Id<DataModel_, TableName>) =>
       Effect.promise(() =>
         convexDatabaseWriter.delete(id as unknown as GenericId<TableName>),
       );
 
-    const accessor = { insert, patch, replace, delete: delete_ };
+    const accessor = {
+      insert,
+      patch,
+      replace,
+      insertEncoded,
+      replaceEncoded,
+      delete: delete_,
+    };
     if (hook === undefined) return accessor;
 
     const read = (id: DataModel.Id<DataModel_, TableName>) =>
@@ -345,19 +435,31 @@ export const make = <DatabaseSchema_ extends DatabaseSchema.AnyWithProps>(
           yield* notify("update", oldDoc, readResult);
         });
 
-    return {
-      insert: (document: Parameters<typeof insert>[0]) =>
+    const readOrDie = (id: DataModel.Id<DataModel_, TableName>) =>
+      read(id).pipe(Effect.orDie);
+    const inserted =
+      <A, E>(
+        write: (
+          document: A,
+        ) => Effect.Effect<DataModel.Id<DataModel_, TableName>, E>,
+      ) =>
+      (document: A) =>
         Effect.gen(function* () {
-          const id = yield* insert(document);
-          const readResult = yield* read(id).pipe(Effect.orDie);
+          const id = yield* write(document);
+          const readResult = yield* readOrDie(id);
           yield* notify("insert", null, readResult);
           return id;
-        }),
+        });
+
+    return {
+      insert: inserted(insert),
       patch: update(read, patch),
-      replace: update((id) => read(id).pipe(Effect.orDie), replace),
+      replace: update(readOrDie, replace),
+      insertEncoded: inserted(insertEncoded),
+      replaceEncoded: update(readOrDie, replaceEncoded),
       delete: (id: DataModel.Id<DataModel_, TableName>) =>
         Effect.gen(function* () {
-          const oldDoc = yield* read(id).pipe(Effect.orDie);
+          const oldDoc = yield* readOrDie(id);
           yield* delete_(id);
           yield* notify("delete", oldDoc, null);
         }),
